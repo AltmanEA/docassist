@@ -1,0 +1,24 @@
+# Documentation Manifest
+# Single source of truth for project documentation layout.
+#
+# Layout: specs under docs/spec/ (English), guides under docs/guide/ (Russian).
+# Legacy translations may still exist under docs/en/ during migration;
+# these are treated as spec-level documents.
+# Each entry carries a `type` field (spec / guide) derived from its tree.
+# Schema change v0.2: has_translation changed from bare filename to relative path
+# to support separated language directories (ru-restructure consensus, 2026-11-10).
+# Schema change v0.3: entries carry changelog-path when the frontmatter
+# declares it (fix plan sess-documenter-fixes, 2026-11-14, decision A).
+# Schema change v0.4: dual-tree layout (docs/spec / docs/guide) with
+# per-entry `type` field and `spec_refs` on guide entries (M1 spec-guide redesign).
+
+# GENERATED — DO NOT EDIT (sole writer: tools/gen_manifest.py; see documentation-rules §2.2)
+documents:
+  - id: project-concept
+    path: docs/spec/project-concept/index.md
+    title: 'Project Concept: Documentation Assistant'
+    version: 0.1.0
+    status: active
+    abstraction: conceptual
+    type: spec
+    changelog-path: CHANGELOGS/project-concept.changes.md
