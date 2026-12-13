@@ -1,7 +1,7 @@
 # Project Concept: Documentation Assistant
 
 id: project-concept
-Version: 0.1.0
+Version: 0.2.0
 Status: active
 Abstraction: conceptual
 changelog-path: CHANGELOGS/project-concept.changes.md
@@ -12,7 +12,7 @@ changelog-path: CHANGELOGS/project-concept.changes.md
 
 This project builds an assistant that helps AI agents read and edit project documentation. The assistant operates on the meaning-bearing elements of a document, not on lines. The documentation model is designed for machine consumption first: an agent with a limited context must be able to find, read, and change exactly the part it needs.
 
-The project is not a text generator and not a human-facing writing tool. Its value is navigability, addressability, and edit precision.
+The project is not a text generator and not a human-facing writing tool. Its value is navigability, addressability, and edit precision. The governed corpus is consumed by AI agents; it has no human audience. Operator communication is conversation, not documentation.
 
 ## 2. The problem
 
@@ -31,6 +31,17 @@ Relative to the root, the first section level is level 1. In Markdown, the docum
 
 A document has exactly two section levels. Deeper structure is expressed by splitting into documents, not by adding heading levels. Lists, tables, code blocks, and quotations are leaf content inside a section; they are not separate elements.
 
+### 3.1 Scope classes
+
+A document belongs to exactly one scope class. The class decides which rules apply. It is derived from the document's location, never stored as a separate field.
+
+- **Governed** — normative specifications, rules, protocols, and the glossary. The full model applies.
+- **Decision record** — a decision with its context, alternatives, and consequences. The model applies in a light regime: stable identifiers and references, not a mandatory annotation on every element.
+- **Exempt** — changelogs and generated reference documents. The structural model does not apply; their own format governs.
+- **Free-form** — working notes. Outside the documentation corpus.
+
+The manifest exposes the class as a derived field. Moving a document between locations changes its class; this is an explicit act.
+
 ## 4. Principles
 
 ### 4.1 Hierarchical structure
@@ -42,6 +53,8 @@ Every document has the same shape: document → level-1 sections → level-2 sec
 Every element above paragraph level carries an annotation: a short meta-description of the element's purpose. An annotation answers "what is this element for and what question does it answer", not "what does it contain". Paragraphs carry no annotation.
 
 The annotation belongs to the element as its property. How it is carried — syntax, inline form, or a derived index — is an implementation decision.
+
+An annotation locates; the element body answers. An annotation is never quoted as the answer without opening the element. A stale annotation is a defect, but structural audit cannot detect staleness: it is an accepted risk, reduced by the rule that an edit of the body includes a check of the annotation. An annotation that only restates its heading is a defect; it is rewritten to state the element's scope or what it does not cover.
 
 ### 4.3 Element-based reading and editing
 
@@ -61,7 +74,7 @@ The governed documentation corpus is written in technical English. English is th
 
 ### 4.6 Glossary
 
-The documentation contains a glossary that defines the project's terms and fixes the controlled vocabulary. Each term is an addressable element. A glossary entry links to the element that elaborates the term; the first mention of a term in a document links to the glossary entry. Canonical terms, synonyms, and deprecated forms are recorded; deprecated terms do not appear in new text.
+The documentation contains a glossary that defines the project's terms and fixes the controlled vocabulary. Each term is an addressable element. A glossary entry links to the element that elaborates the term; the first mention of a term in a document should link to the glossary entry. Canonical terms, synonyms, and deprecated forms are recorded; deprecated terms do not appear in new text.
 
 Russian is used for operator communication in chat, not stored in the documentation corpus.
 
@@ -69,18 +82,18 @@ Russian is used for operator communication in chat, not stored in the documentat
 
 The six principles imply the following invariants:
 
-- **Stable identity.** Every structural element has an identifier that does not depend on its heading text. The heading is a label; the identifier is the address. Renaming a heading does not break references.
+- **Stable identity.** Every structural element has an identifier that does not depend on its heading text. The heading is a label; the identifier is the address. Renaming a heading does not break references. Identifiers are corpus-global and immutable, contain no document path, and are minted only by tooling or the operator; an agent copies them from the derived index. A split or merge keeps element identifiers and retires a document identifier through an alias.
 - **Self-containment.** Every element is readable in isolation. An element does not rely on "as stated above" or on an ambiguous pronoun; it uses a reference instead. This is what makes element-based reading safe.
 - **Retrieval-oriented annotation.** An annotation states the element's scope and may state what the element does not cover. It does not retell the content.
-- **Single source of truth.** Annotations, definitions, and references live with the elements they describe. Any index is derived, never authoritative.
-- **Document-level versioning.** The document is the versioning unit. Elements are not versioned separately; a changelog entry names the affected element identifiers.
-- **Advisory structural verification.** Missing annotations, dangling references, duplicate identifiers, depth violations, and terms without entries are detected structurally. Findings are advisory and never block an edit.
+- **Single source of truth.** Annotations, definitions, and references live with the elements they describe. Any index is derived, never authoritative. Documentation is authoritative for what the system should be; code is authoritative for what it is. A divergence is a defect recorded as a decision record; the divergence register is a derived view, not a separate file.
+- **Document-level versioning.** The document is the versioning unit. Elements are not versioned separately; a changelog entry names the affected element identifiers. A move between documents is recorded in the changelogs of both source and destination.
+- **Advisory structural verification.** Missing annotations, dangling references, duplicate identifiers, depth violations, and terms without entries are detected structurally. Findings are advisory and never block an edit. Stale annotations and divergence from code are outside structural detection; they are accepted risks.
 
 ## 6. Reading and editing model
 
-**Reading** follows progressive disclosure: the agent reads the annotation tree, opens only the branches it needs, and fetches a single element when the annotation is not enough. The cost of a typical read is proportional to the elements used, not to the file size.
+**Reading** follows progressive disclosure: the agent reads the annotation tree, opens only the branches it needs, and fetches a single element when the annotation is not enough. The annotation locates; the element answers. The cost of a typical read is proportional to the elements used, not to the file size.
 
-**Editing** targets an element. The assistant preserves reference integrity: a changed heading label does not change the element's identity, and inbound references remain valid. A change report lists the affected elements by identifier and annotation, not by line range.
+**Editing** targets an element. The assistant preserves reference integrity: a changed heading label does not change the element's identity, and inbound references remain valid. Element addressing is a reading and review contract; the write operation targets the element's text and preserves its identity. A change report lists the affected elements by identifier and annotation, not by line range.
 
 **Review** is element-based: the reviewer sees which elements changed and what each element is for. This keeps review meaningful even when the diff is large.
 
@@ -95,6 +108,8 @@ The governed corpus is English-only. The style contract is part of the model, no
 - no deictic references ("above", "below", "the previous section") in place of links;
 - no pronouns with an unclear referent.
 
+The style contract governs prose. Tables and matrices are exempt: they may repeat a canonical term in cells and are not subject to one-claim-per-paragraph.
+
 Operator-facing communication remains Russian. It is conversation, not documentation, and is not stored in the corpus.
 
 ## 8. Glossary model
@@ -104,7 +119,7 @@ The glossary is the controlled vocabulary of the project and the single source o
 - Each term is an addressable element with a stable identifier.
 - A term entry carries its canonical form, definition, and status (canonical, synonym, deprecated).
 - A term entry links to the element that elaborates the term in context.
-- The first mention of a term in a document links to the term entry.
+- The first mention of a term in a document should link to the term entry; this is an advisory rule, not a structural requirement.
 - Deprecated terms are recorded but not used in new text.
 - In an English-only corpus, Russian equivalents are not part of the corpus; they may appear only in operator conversation.
 
@@ -113,7 +128,8 @@ The glossary is the controlled vocabulary of the project and the single source o
 - Every document has an identifier, a version, a status (active, draft, archive), and a changelog.
 - The document is the versioning unit; element changes roll up into the document version.
 - The changelog names the affected element identifiers.
-- The documentation corpus is authoritative; there is no parallel translated corpus.
+- Documentation is authoritative for what the system should be; code is authoritative for what it is. The corpus has no parallel translated copy.
+- A divergence between documentation and code is a defect, not a second source of truth. It is recorded as a decision record; the divergence register is a derived view.
 - Archived documents are history, never current authority.
 
 ## 10. What the assistant does
@@ -121,7 +137,9 @@ The glossary is the controlled vocabulary of the project and the single source o
 At the level of principles, the assistant:
 
 - builds and refreshes the element tree from the documentation;
+- classifies documents by scope class;
 - exposes the annotation tree for cheap navigation;
+- resolves an identifier through the derived index;
 - fetches a single element on request;
 - edits a single element while preserving reference integrity;
 - detects structural defects (missing annotation, dangling reference, duplicate identifier, depth violation, term without an entry);
@@ -131,22 +149,32 @@ Storage format, parsing, indexing, user interface, and algorithms are explicitly
 
 ## 11. Effectiveness criteria
 
-The model is effective when:
+The model is effective when it wins on a representative polygon against the current system on the same tasks and the same corpus copy. The comparison covers:
 
-- a typical question is answered by reading annotations or one element, not a whole document;
-- the token cost of a typical read is lower than file-based reading;
-- edits leave no dangling references;
-- every non-paragraph element has an annotation;
-- review effort is bounded by the changed elements, not by the file size.
+- reading cost: tokens per typical question;
+- correctness: the share of correct answers;
+- review cost: elements and tokens per changed set;
+- structural defects: dangling references, duplicate identifiers, missing annotations;
+- upkeep cost: tokens spent on annotations and identifiers;
+- scale: the corpus size at which the model must win.
+
+Element size bounds are set at implementation. Until then, an element-sized read is conditional on that budget. Numeric thresholds are set at the pilot, after the baseline measurement.
 
 ## 12. Relationship to the current model
 
-This concept replaces the current Spec + Guide model for the project's documentation:
+This concept replaces the current Spec + Guide model for the project's documentation at cutover:
 
 - the corpus is English-only; Russian guides are retired;
-- the line is not the primary unit; structural limits replace line limits;
+- the line is not the primary unit; structural limits, defined at implementation, replace line limits;
 - heading anchors are not reference addresses; stable element identifiers are;
 - the manifest becomes a derived index of elements, not the primary navigation surface.
+
+Adoption is staged and does not create dual norms in the live corpus:
+
+- until the first version exists, the project uses the current system unchanged;
+- the first version — the model plus the minimal tooling capabilities — is validated on a test polygon: a copy of the real corpus plus stress cases;
+- on success against the §11 criteria, the switch is atomic: the validated copy becomes the corpus, and the old corpus is archived for rollback;
+- the operator decides on success; no new approval gate is introduced.
 
 The framework corpus under `.council/` is the framework's own documentation and remains governed by its own rules until a separate migration decision. The migration of existing project documents is a separate session. This document defines the target, not the migration mechanics.
 
@@ -155,14 +183,16 @@ The framework corpus under `.council/` is the framework's own documentation and 
 - implementation of storage, parsing, tooling, user interface, or algorithms;
 - human-oriented guides and translations;
 - per-element versioning;
+- a divergence register stored as a separate file (the register is a derived view);
 - new approval gates or new state files. The project's approval and commit-audit principles remain in force.
 
 ## 14. Risks and trade-offs
 
-- **Annotation drift.** A stale annotation misleads more than no annotation. Mitigation: annotations are short, structural audit flags missing or obviously stale ones, and a stale annotation is a defect.
-- **Identity overhead.** Identifiers must be maintained. Mitigation: only structural elements carry identifiers; paragraphs and leaf blocks do not.
+- **Annotation drift.** A stale annotation misleads more than no annotation. Structural audit detects a missing annotation, not a stale one. Mitigation: an edit of the body includes a check of the annotation; an annotation that only restates its heading is rewritten. Staleness remains an accepted risk.
+- **Identity overhead.** Identifiers must be maintained. Mitigation: only structural elements carry identifiers; paragraphs and leaf blocks do not. Splits and merges keep element identifiers and retire document identifiers through aliases.
 - **Depth cap.** Two levels force document splits. Mitigation: split along coherent topic boundaries; a split is cheaper than an unpredictable tree.
-- **Machine-first prose.** It can be harder for humans. Mitigation: annotations double as summaries, and operator communication stays in Russian.
+- **Scope drift.** Applying the full model to exempt documents buys discipline without value. Mitigation: scope classes.
+- **Divergence with code.** Documentation and code answer different questions. Mitigation: documentation states intent, code states behavior, and a divergence is recorded as a decision record.
 - **Link maintenance.** Stable identifiers reduce breakage but do not eliminate it. Mitigation: dangling references are audited.
 
 ## 15. Deferred decisions
@@ -170,7 +200,9 @@ The framework corpus under `.council/` is the framework's own documentation and 
 The following are implementation decisions for a separate session:
 
 - the carrier and exact syntax of annotations;
-- the format and scope of element identifiers;
+- element size bounds;
+- the format of element identifiers and the minter interface;
 - the format and derivation of the element index;
+- the concrete metric thresholds and the polygon layout;
 - tooling and workflow integration;
 - the migration plan for existing documents.
