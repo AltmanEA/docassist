@@ -1,7 +1,7 @@
 # Project Concept: Documentation Assistant
 
 id: project-concept
-Version: 0.2.0
+Version: 0.3.0
 Status: active
 Abstraction: conceptual
 changelog-path: CHANGELOGS/project-concept.changes.md
@@ -36,8 +36,8 @@ A document has exactly two section levels. Deeper structure is expressed by spli
 A document belongs to exactly one scope class. The class decides which rules apply. It is derived from the document's location, never stored as a separate field.
 
 - **Governed** — normative specifications, rules, protocols, and the glossary. The full model applies.
-- **Decision record** — a decision with its context, alternatives, and consequences. The model applies in a light regime: stable identifiers and references, not a mandatory annotation on every element.
-- **Exempt** — changelogs and generated reference documents. The structural model does not apply; their own format governs.
+- **Decision record** — a decision with its context, alternatives, and consequences. Every record states the decision, the alternatives considered, the consequences, and its source (date and session or commit). The model applies in a light regime: stable identifiers and references, not a mandatory annotation on every element.
+- **Exempt** — changelogs and generated reference documents. The structural model does not apply; their own format governs. Exemption concerns structure only: a changelog still names the affected element identifiers (§9), which is a content rule. A changelog reference is historical and need not resolve to a current element.
 - **Free-form** — working notes. Outside the documentation corpus.
 
 The manifest exposes the class as a derived field. Moving a document between locations changes its class; this is an explicit act.
@@ -82,12 +82,12 @@ Russian is used for operator communication in chat, not stored in the documentat
 
 The six principles imply the following invariants:
 
-- **Stable identity.** Every structural element has an identifier that does not depend on its heading text. The heading is a label; the identifier is the address. Renaming a heading does not break references. Identifiers are corpus-global and immutable, contain no document path, and are minted only by tooling or the operator; an agent copies them from the derived index. A split or merge keeps element identifiers and retires a document identifier through an alias.
+- **Stable identity.** Every structural element has an identifier that does not depend on its heading text. The heading is a label; the identifier is the address. Renaming a heading does not break references. Identifiers are corpus-global and immutable, contain no document path, and are minted only by tooling or the operator; an agent copies them from the derived index. A split or merge keeps element identifiers and retires a document identifier through an alias; a retired element identifier resolves through its alias. An identifier that does not resolve is an explicit failure, never a best-match.
 - **Self-containment.** Every element is readable in isolation. An element does not rely on "as stated above" or on an ambiguous pronoun; it uses a reference instead. This is what makes element-based reading safe.
 - **Retrieval-oriented annotation.** An annotation states the element's scope and may state what the element does not cover. It does not retell the content.
 - **Single source of truth.** Annotations, definitions, and references live with the elements they describe. Any index is derived, never authoritative. Documentation is authoritative for what the system should be; code is authoritative for what it is. A divergence is a defect recorded as a decision record; the divergence register is a derived view, not a separate file.
 - **Document-level versioning.** The document is the versioning unit. Elements are not versioned separately; a changelog entry names the affected element identifiers. A move between documents is recorded in the changelogs of both source and destination.
-- **Advisory structural verification.** Missing annotations, dangling references, duplicate identifiers, depth violations, and terms without entries are detected structurally. Findings are advisory and never block an edit. Stale annotations and divergence from code are outside structural detection; they are accepted risks.
+- **Advisory structural verification.** Missing annotations, dangling references, duplicate identifiers, depth violations, and terms without entries are detected structurally. Findings are advisory and never block an edit. The operator reads the findings at each approval; a finding that is not addressed is recorded in the change report. Stale annotations and divergence from code are outside structural detection; they are accepted risks.
 
 ## 6. Reading and editing model
 
@@ -118,8 +118,9 @@ The glossary is the controlled vocabulary of the project and the single source o
 
 - Each term is an addressable element with a stable identifier.
 - A term entry carries its canonical form, definition, and status (canonical, synonym, deprecated).
-- A term entry links to the element that elaborates the term in context.
-- The first mention of a term in a document should link to the term entry; this is an advisory rule, not a structural requirement.
+- A document may link to the term entry; the manual link is one-way. Backlinks from a term entry to elaborating elements are derived, not maintained by hand.
+- The first mention of a term in a document should link to the term entry; this is an advisory practice, not a structural requirement.
+- A term without an entry is a structural defect; a missing first-mention link is not.
 - Deprecated terms are recorded but not used in new text.
 - In an English-only corpus, Russian equivalents are not part of the corpus; they may appear only in operator conversation.
 
@@ -127,7 +128,7 @@ The glossary is the controlled vocabulary of the project and the single source o
 
 - Every document has an identifier, a version, a status (active, draft, archive), and a changelog.
 - The document is the versioning unit; element changes roll up into the document version.
-- The changelog names the affected element identifiers.
+- The changelog names the affected element identifiers. A human-readable change report (identifier, label, one-line description) is derived from it and is not a second source.
 - Documentation is authoritative for what the system should be; code is authoritative for what it is. The corpus has no parallel translated copy.
 - A divergence between documentation and code is a defect, not a second source of truth. It is recorded as a decision record; the divergence register is a derived view.
 - Archived documents are history, never current authority.
@@ -176,7 +177,7 @@ Adoption is staged and does not create dual norms in the live corpus:
 - on success against the §11 criteria, the switch is atomic: the validated copy becomes the corpus, and the old corpus is archived for rollback;
 - the operator decides on success; no new approval gate is introduced.
 
-The framework corpus under `.council/` is the framework's own documentation and remains governed by its own rules until a separate migration decision. The migration of existing project documents is a separate session. This document defines the target, not the migration mechanics.
+The framework corpus under `.council/` is the framework's own documentation and remains governed by its own rules until a separate migration decision. The migration of existing project documents is a separate session. Coexistence with the framework corpus lasts only until a separate migration decision; that decision is revisited explicitly rather than left as a default. This document defines the target, not the migration mechanics.
 
 ## 13. Non-goals
 
@@ -188,6 +189,9 @@ The framework corpus under `.council/` is the framework's own documentation and 
 
 ## 14. Risks and trade-offs
 
+- **Semantic correctness.** Structural audit cannot verify meaning. The only semantic control is operator judgment at approval; the corpus is not verified beyond that.
+- **Annotation error propagation.** A wrong or incomplete annotation can keep the answering element unopened; the failure surfaces as "the corpus has no answer".
+- **Ignored advisory findings.** Advisory findings never block; if they are not read at approval, structural defects accumulate silently.
 - **Annotation drift.** A stale annotation misleads more than no annotation. Structural audit detects a missing annotation, not a stale one. Mitigation: an edit of the body includes a check of the annotation; an annotation that only restates its heading is rewritten. Staleness remains an accepted risk.
 - **Identity overhead.** Identifiers must be maintained. Mitigation: only structural elements carry identifiers; paragraphs and leaf blocks do not. Splits and merges keep element identifiers and retire document identifiers through aliases.
 - **Depth cap.** Two levels force document splits. Mitigation: split along coherent topic boundaries; a split is cheaper than an unpredictable tree.

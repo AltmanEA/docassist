@@ -17,7 +17,7 @@ documents:
   - id: project-concept
     path: docs/spec/project-concept/index.md
     title: 'Project Concept: Documentation Assistant'
-    version: 0.2.0
+    version: 0.3.0
     status: active
     abstraction: conceptual
     type: spec
