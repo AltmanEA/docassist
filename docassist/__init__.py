@@ -14,12 +14,16 @@ Public API:
   chain) to identity;
 - :func:`reindex` — rebuild the index cache of a corpus root atomically
   (the only write operation; slice S2);
+- :func:`prepare` — validate an element-intent against a corpus root and
+  return the read-only change report + intent digest (slice S3a; writes
+  NOTHING anywhere);
 - :func:`is_valid_id` — D1-A identifier format check.
 """
 
 from .metadata import is_valid_id
 from .read import list_documents, open_element, outline, reindex, resolve
 from .tree import Element, Finding, ParseResult, parse_document
+from .write import prepare
 
 __version__ = "0.1.0"
 
@@ -33,6 +37,7 @@ __all__ = [
     "open_element",
     "outline",
     "parse_document",
+    "prepare",
     "reindex",
     "resolve",
 ]

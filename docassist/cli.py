@@ -1,4 +1,5 @@
-"""Thin CLI for the docassist read operations (slice S1/S1b/S1c/S2).
+"""Thin CLI for the docassist read operations (slice S1/S1b/S1c/S2) plus the
+read-only ``prepare`` of slice S3a.
 
 Usage:
 
@@ -8,6 +9,7 @@ Usage:
     python3 -m docassist resolve  --root DIR --corpus LABEL --id ID   [flags]
     python3 -m docassist reindex  --root DIR --corpus LABEL
     python3 -m docassist mint     --root DIR --corpus LABEL --kind doc|element [--count N]
+    python3 -m docassist prepare  --root DIR --corpus LABEL --intent FILE [flags]
 
 where ``[flags]`` are the repeated slice-S1c options ``--class-map
 PREFIX=CLASS`` and ``--corpus-root LABEL=PATH`` on every subcommand. With no
@@ -23,6 +25,15 @@ taken against the current scan (live + alias ids) WITHOUT writing ANY corpus
 file. A diverged index cache answers ``INDEX_STALE`` (exit 1) everywhere,
 including ``mint``; ``reindex`` itself heals it. Usage violations (missing or
 bogus ``--kind`` via argparse choices, ``--count`` below 1) exit 2.
+
+Slice S3a subcommand: ``prepare`` loads the element-intent JSON from
+``--intent PATH`` and returns the read-only change report (see
+:func:`docassist.write.prepare`). An intent file that is missing, not valid
+JSON or not a JSON object yields the ``MALFORMED_INTENT`` envelope with exit
+1; missing/bogus required flags stay argparse usage errors (exit 2). The
+optional ``--changelog PATH`` names the exempt per-corpus document of
+D-S3-1/A (default ``<root>/CHANGELOGS/<corpus>.md``); S3a accepts it without
+acting on it. ``prepare`` writes NOTHING anywhere.
 
 Prints the response envelope as JSON (indent=2, ensure_ascii=False) to
 stdout. Exit codes: 0 when the envelope ok is true, 1 when it is false,
@@ -129,6 +140,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Number of identifiers to mint (default 1; must be >= 1).",
     )
 
+    prepare_p = sub.add_parser(
+        "prepare",
+        help="Validate an element-intent and return the change report (read-only).",
+    )
+    prepare_p.add_argument("--root", required=True, help="Corpus root directory.")
+    prepare_p.add_argument("--corpus", required=True, help="Corpus label.")
+    prepare_p.add_argument(
+        "--intent", required=True, metavar="PATH",
+        help="Path to the element-intent JSON file.",
+    )
+    prepare_p.add_argument(
+        "--changelog", default=None, metavar="PATH",
+        help=(
+            "Exempt per-corpus changelog document (D-S3-1/A); defaults to "
+            "<root>/CHANGELOGS/<corpus>.md. S3a accepts it without acting."
+        ),
+    )
+    _add_s1c_flags(prepare_p)
+
     return parser
 
 
@@ -172,6 +202,44 @@ def _mint_envelope(args: argparse.Namespace) -> dict:
     }
 
 
+def _prepare_envelope(args: argparse.Namespace) -> dict:
+    """Load the intent file and delegate to :func:`docassist.write.prepare`.
+
+    A missing/unreadable/non-JSON/non-object intent file is an intent-level
+    defect, not a usage one: it yields the ``MALFORMED_INTENT`` error envelope
+    (exit 1 via the shared code path). Missing/bogus FLAGS stay argparse
+    errors (exit 2) — argparse only ever sees well-formed invocations here.
+
+    The class-map/corpus-root kwargs keep the read-operation convention
+    (repository defaults when no ``--class-map`` was passed); they never reach
+    S3a's audit scope, which is bound to the target document alone.
+    """
+    from .read import _error_envelope
+    from .write import prepare
+
+    try:
+        with open(args.intent, encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except (OSError, ValueError):
+        return _error_envelope(
+            args.root, args.corpus, "MALFORMED_INTENT",
+            f"The intent file '{args.intent}' could not be read or parsed as "
+            "JSON; deliver the element-intent as a JSON object file",
+        )
+    if not isinstance(payload, dict):
+        return _error_envelope(
+            args.root, args.corpus, "MALFORMED_INTENT",
+            f"The intent file '{args.intent}' must contain a JSON object, got "
+            f"{type(payload).__name__}",
+        )
+
+    changelog = args.changelog if args.changelog is not None \
+        else os.path.join(args.root, "CHANGELOGS", f"{args.corpus}.md")
+    return prepare(args.root, args.corpus, payload,
+                   class_map=args.class_map or (), corpus_roots=args.corpus_root or (),
+                   changelog=changelog)
+
+
 def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
     if args.command == "reindex":
         return reindex(args.root, args.corpus)
@@ -181,6 +249,8 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
             # positive-int domain, so report through parser.error -> exit 2.
             parser.error(f"--count must be >= 1 (got {args.count})")
         return _mint_envelope(args)
+    if args.command == "prepare":
+        return _prepare_envelope(args)
 
     # Defaults only when zero --class-map flags were passed; never merged.
     class_map = args.class_map if args.class_map else DEFAULT_CLASS_MAP

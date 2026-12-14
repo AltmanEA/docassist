@@ -29,7 +29,10 @@
   - [x] S2: minter, on-demand index cache + `reindex`, stale detection, split/merge resolution (206 tests green; `docassist/mint.py`, `index.py`, `aliases.py`; run `sessions/sess-build-s2/impl-run-2026-12-14T20-00-57-1/`)
     Operator decisions (2026-12-14): D-S2-1=A (secrets minter + anti-collision), D-S2-2=A (JSON cache `<root>/.docassist/index.json`), D-S2-3=A (mint subcommand, no writes), D-S2-4=A (split→AMBIGUOUS candidates, cycle→ALIAS_CYCLE, DUPLICATE_ALIAS advisory), D-S2-5=A (diverged cache → INDEX_STALE, explicit reindex heals; absent cache reads stay fresh from files)
     Reconciled under S1b invariant: resolve stops at first live successor; multi-hop walk tested on `walk_alias` seam only
-  - [ ] S3: element-intent, `prepare`/`apply`, changelog, precondition hash, negative paths
+  - [x] S3a: element-intent schema + read-only `prepare` (change report + intent digest) — 308 tests green; `docassist/intent.py`, `docassist/write.py`; run `sessions/sess-build-s3/impl-run-2026-12-14T22-30-1/`
+    Operator decisions (2026-12-14): D-S3-1=A (changelog = exempt per-corpus document, default `<root>/CHANGELOGS/<corpus>.md`, `--changelog` flag), D-S3-2=A (intent via `--intent <path>` JSON file), D-S3-3=A (precondition_hash = canonical hash of the whole element subtree), D-S3-4=A (`@version` integer counter +1 per apply; absent = 0), D-S3-5=A (ALREADY_APPLIED via intent_id in changelog — S3b), D-S3-6=A (UNCOMMITTED_DRIFT via targeted git status in write path — S3b/S3c); extra codes approved: MALFORMED_INTENT, ANNOTATION_UNREVIEWED
+  - [ ] S3b: `apply` — staging+atomic rename, @version bump, changelog document, ALREADY_APPLIED, reindex-after
+  - [ ] S3c: integrity — INCONSISTENT after mid-apply crash, UNCOMMITTED_DRIFT, full negative-path battery, smoke on real corpus
   - [ ] S4: Council/Worker call contract, approval digest, transport commit, cross-corpus move, split/merge
 
 ## Archived
