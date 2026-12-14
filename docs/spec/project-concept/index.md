@@ -1,7 +1,7 @@
 # Project Concept: Documentation Assistant
 
 id: project-concept
-Version: 0.3.0
+Version: 0.4.0
 Status: active
 Abstraction: conceptual
 changelog-path: CHANGELOGS/project-concept.changes.md
@@ -78,9 +78,27 @@ The documentation contains a glossary that defines the project's terms and fixes
 
 Russian is used for operator communication in chat, not stored in the documentation corpus.
 
+### 4.7 Corpus identity
+
+Every document belongs to exactly one corpus. The corpus is derived from the document's location and is never stored in the document. The assistant returns the corpus label in every read and write response, derived from the path, so an agent sees the corpus before opening the element.
+
+A reference from one corpus to another is a structural defect reported by the advisory audit. Moving a document between corpora is an explicit operator action recorded in both changelogs. The corpus is not a scope class: the scope class decides which rules apply to a document; the corpus decides whose system the document describes.
+
+### 4.8 Levels of decision
+
+Principles, architectural decisions, and implementation decisions form an axis of decision maturity. The axis is orthogonal to the abstraction level and to the scope class. It is a reading order, not a document property.
+
+The axis is never stored as a document field and is never chosen by an agent. It is expressed by a document's sections and annotations. A derived reading order may narrow the annotation tree when it demonstrably reduces the read; otherwise the axis is decorative and is not introduced. A document that spans levels is normal: each level is a level-1 section.
+
+### 4.9 Actors and write authority
+
+Three actors act without substitution. The agent forms the intent of a change. The operator approves the meaning. The assistant applies the change mechanically and preserves integrity. A Council session produces a decision; its document worker formulates the content and the intent of the change; neither writes the governed corpus.
+
+The assistant is the only writer of the governed corpus. All file-level operations on the corpus pass through the assistant; a direct file write is an act outside the model and is visible as such. Low-level file work means reading and writing bytes, parsing, merging, minting identifiers and aliases, splitting and merging elements, re-indexing, resolving references, and computing a diff. Deciding what to change, wording the content, and approving the meaning are not low-level file work.
+
 ## 5. Design consequences
 
-The six principles imply the following invariants:
+The principles imply the following invariants:
 
 - **Stable identity.** Every structural element has an identifier that does not depend on its heading text. The heading is a label; the identifier is the address. Renaming a heading does not break references. Identifiers are corpus-global and immutable, contain no document path, and are minted only by tooling or the operator; an agent copies them from the derived index. A split or merge keeps element identifiers and retires a document identifier through an alias; a retired element identifier resolves through its alias. An identifier that does not resolve is an explicit failure, never a best-match.
 - **Self-containment.** Every element is readable in isolation. An element does not rely on "as stated above" or on an ambiguous pronoun; it uses a reference instead. This is what makes element-based reading safe.
@@ -88,12 +106,15 @@ The six principles imply the following invariants:
 - **Single source of truth.** Annotations, definitions, and references live with the elements they describe. Any index is derived, never authoritative. Documentation is authoritative for what the system should be; code is authoritative for what it is. A divergence is a defect recorded as a decision record; the divergence register is a derived view, not a separate file.
 - **Document-level versioning.** The document is the versioning unit. Elements are not versioned separately; a changelog entry names the affected element identifiers. A move between documents is recorded in the changelogs of both source and destination.
 - **Advisory structural verification.** Missing annotations, dangling references, duplicate identifiers, depth violations, and terms without entries are detected structurally. Findings are advisory and never block an edit. The operator reads the findings at each approval; a finding that is not addressed is recorded in the change report. Stale annotations and divergence from code are outside structural detection; they are accepted risks.
+- **Topological corpus.** Corpus membership is derived from location and returned as a label; it is never stored in the document.
+- **Reading order, not classification.** Decision levels are expressed by sections and annotations; no third stored axis exists.
+- **Single write path.** The assistant is the only writer of the governed corpus; a direct write is outside the model.
 
 ## 6. Reading and editing model
 
-**Reading** follows progressive disclosure: the agent reads the annotation tree, opens only the branches it needs, and fetches a single element when the annotation is not enough. The annotation locates; the element answers. The cost of a typical read is proportional to the elements used, not to the file size.
+**Reading** follows progressive disclosure: the agent reads the annotation tree, opens only the branches it needs, and fetches a single element when the annotation is not enough. The annotation locates; the element answers. The cost of a typical read is proportional to the elements used, not to the file size. Every response labels the element's corpus and identity, both derived from location, so an agent can verify that it received the intended element from the intended corpus.
 
-**Editing** targets an element. The assistant preserves reference integrity: a changed heading label does not change the element's identity, and inbound references remain valid. Element addressing is a reading and review contract; the write operation targets the element's text and preserves its identity. A change report lists the affected elements by identifier and annotation, not by line range.
+**Editing** targets an element. The assistant preserves reference integrity: a changed heading label does not change the element's identity, and inbound references remain valid. Element addressing is a reading and review contract; the write operation targets the element's text and preserves its identity. A change report lists the affected elements by identifier and annotation, not by line range. The assistant is the only writer; the operator approves the meaning before the change is applied.
 
 **Review** is element-based: the reviewer sees which elements changed and what each element is for. This keeps review meaningful even when the diff is large.
 
@@ -132,6 +153,7 @@ The glossary is the controlled vocabulary of the project and the single source o
 - Documentation is authoritative for what the system should be; code is authoritative for what it is. The corpus has no parallel translated copy.
 - A divergence between documentation and code is a defect, not a second source of truth. It is recorded as a decision record; the divergence register is a derived view.
 - Archived documents are history, never current authority.
+- Corpus membership is derived from location and returned as a label; the assistant is the only writer of the governed corpus.
 
 ## 10. What the assistant does
 
@@ -144,7 +166,9 @@ At the level of principles, the assistant:
 - fetches a single element on request;
 - edits a single element while preserving reference integrity;
 - detects structural defects (missing annotation, dangling reference, duplicate identifier, depth violation, term without an entry);
-- reports changes at element granularity.
+- reports changes at element granularity;
+- labels the corpus and identity of every element in a response;
+- applies an approved change atomically and reports it by element identifiers and corpus.
 
 Storage format, parsing, indexing, user interface, and algorithms are explicitly out of scope for this concept.
 
@@ -177,7 +201,7 @@ Adoption is staged and does not create dual norms in the live corpus:
 - on success against the §11 criteria, the switch is atomic: the validated copy becomes the corpus, and the old corpus is archived for rollback;
 - the operator decides on success; no new approval gate is introduced.
 
-The framework corpus under `.council/` is the framework's own documentation and remains governed by its own rules until a separate migration decision. The migration of existing project documents is a separate session. Coexistence with the framework corpus lasts only until a separate migration decision; that decision is revisited explicitly rather than left as a default. This document defines the target, not the migration mechanics.
+The framework corpus under `.council/` is the framework's own documentation and remains governed by its own rules until a separate migration decision. The migration of existing project documents is a separate session. Coexistence with the framework corpus lasts only until a separate migration decision; that decision is revisited explicitly rather than left as a default. One deployment serves one active corpus; a second corpus is never a second norm. This document defines the target, not the migration mechanics.
 
 ## 13. Non-goals
 
@@ -198,6 +222,9 @@ The framework corpus under `.council/` is the framework's own documentation and 
 - **Scope drift.** Applying the full model to exempt documents buys discipline without value. Mitigation: scope classes.
 - **Divergence with code.** Documentation and code answer different questions. Mitigation: documentation states intent, code states behavior, and a divergence is recorded as a decision record.
 - **Link maintenance.** Stable identifiers reduce breakage but do not eliminate it. Mitigation: dangling references are audited.
+- **Silent wrong-corpus citation.** A free-text answer can cite the wrong corpus when no identifier is involved. Mitigation: the corpus label in every response and the corpus of each changed element in the change report. The risk is reduced, not eliminated.
+- **Bypassing the assistant.** A direct file write is technically possible. Mitigation: the read and write interface is faster and safer than a direct edit, and the commit audit makes a bypass visible.
+- **Decorative level axis.** A derived level order that does not shorten the read misleads. Mitigation: the axis is optional and is kept only when it demonstrably reduces the read.
 
 ## 15. Deferred decisions
 
@@ -207,6 +234,8 @@ The following are implementation decisions for a separate session:
 - element size bounds;
 - the format of element identifiers and the minter interface;
 - the format and derivation of the element index;
+- the read and write interface, including the response envelope (corpus, identifiers, version, error code);
+- the derivation of the optional level reading order;
 - the concrete metric thresholds and the polygon layout;
 - tooling and workflow integration;
 - the migration plan for existing documents.

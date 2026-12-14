@@ -1,3 +1,4 @@
+<!-- CHANGES v0.4.0: Principles consilium adoption: topological corpus identity (derived label, no stored field), decision levels as a derived reading order (no stored axis), three actors and a single write path through the assistant; response corpus label; added risks and deferred interface items -->
 <!-- CHANGES v0.3.0: review-2 decisions: element aliases and explicit unresolved IDs; audit risks and named reader; one-way glossary; decision-record content; readable change report; coexisting corpus review point; changelog exemption clarified -->
 <!-- CHANGES v0.2.0: Operator decisions 2026-12-13: scope classes; global identifiers and aliases; annotation role and disambiguation test; intent-vs-behavior authority with divergence accounting; staged adoption via polygon; metric-based effectiveness criteria -->
 # Changelog: project-concept
