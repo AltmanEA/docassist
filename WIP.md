@@ -15,8 +15,8 @@
 
 - [x] Annul the first implementation-design session (`sessions/sess-impl-design/ANNULLED.md`)
 - [x] Prepare the launch prompt for the principles consilium (`sessions/sess-impl-principles/launch-prompt.md`)
-- [ ] Principles consilium: run `sess-impl-principles` (operating principles of the Documentator)
-- [ ] Operator decisions from the principles consilium
+- [x] Principles consilium: run `sess-impl-principles` (consensus in `sessions/sess-impl-principles/consensus-doc.md`)
+- [ ] Operator decisions on D1–D3 and the three operator questions (`sessions/sess-impl-principles/consensus-doc.md` §3, §6)
 - [ ] Implementation design (separate session, after principles)
 - [ ] First version build (slices defined by the implementation design)
 
