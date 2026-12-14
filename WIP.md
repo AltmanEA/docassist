@@ -23,8 +23,9 @@
 - [ ] First version build (slices S1–S4 defined by the implementation design)
   - [x] S1a: tree parser + metadata line + `outline` envelope + CLI (63 tests green; `docassist/`, run `sessions/sess-build-s1/impl-run-2026-12-14T11-25-00-1/`)
   - [x] S1b: `list`, `open`, `resolve` — 104 tests green; alias resolution is one hop by construction (a `@replaces` edge lives on a live successor); run `sessions/sess-build-s1b/impl-run-2026-12-14T12-53-00-1/`
-  - [ ] S1c: remaining read-only audit — dangling reference, term without entry, cross-corpus reference, scope-class map
-    BLOCKER: needs operator decision on reference syntax in body and on glossary entry form (which element declares a term)
+  - [x] S1c: read-only audit — dangling reference, cross-corpus reference, scope-class map (159 tests green; `docassist/classify.py`, `docassist/references.py`; run `sessions/sess-build-s1c/impl-run-2026-12-14T15-30-00-1/`)
+    Operator decisions (2026-12-14): D-S1c-1=A (reference is a bare ID token in prose), D-S1c-2=A (term = L1 of a glossary-class document), D-S1c-3=A (launch flags `--class-map`/`--corpus-root`)
+  - [ ] TERM_WITHOUT_ENTRY audit — deferred out of S1c: needs a term-usage marker decision under D-S1c-1=A (no prose mention marker exists; glossary entry form already fixed by D-S1c-2)
   - [ ] S2: minter, on-demand index cache + `reindex`, stale detection, split/merge resolution
   - [ ] S3: element-intent, `prepare`/`apply`, changelog, precondition hash, negative paths
   - [ ] S4: Council/Worker call contract, approval digest, transport commit, cross-corpus move, split/merge

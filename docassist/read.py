@@ -16,6 +16,19 @@ Envelope contract (target-task.md §§1–3):
   (dirnames sorted, filenames sorted); files without H1 are skipped silently;
 - read-only: no writes, no cache, no network.
 
+Slice S1c additions (keyword parameters, defaults preserve prior behaviour):
+
+- ``class_map``: iterable of ``"PREFIX=CLASS"`` strings; longest-prefix-wins
+  over the document's relative posix path, default ``governed``; a malformed
+  entry yields the envelope error ``CLASS_MAP_INVALID`` (audit always ``[]``);
+- ``corpus_roots``: iterable of ``"LABEL=PATH"`` strings naming foreign
+  corpora for cross-corpus resolution (``by_id`` only); a PATH that is not an
+  existing directory is skipped silently;
+- every document dict carries one derived key ``class``;
+- advisory reference findings ``DANGLING_REFERENCE`` /
+  ``CROSS_CORPUS_REFERENCE`` (see :mod:`docassist.references`) are appended to
+  the owning document's audit entries.
+
 The shared corpus scan (:func:`scan_corpus`) parses every document the same way
 for all four operations.
 """
@@ -25,7 +38,9 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
+from .classify import ClassMapError, classify_path, parse_class_map
 from .metadata import ID_RE
+from .references import find_reference_findings
 from .tree import Element, Finding, ParseResult, parse_document
 
 
@@ -53,6 +68,64 @@ def _audit_entry(finding: Finding) -> dict:
         "element_id": finding.element_id,
         "line": finding.line,
     }
+
+
+def _parse_s1c_args(class_map, corpus_roots) -> tuple:
+    """Parse the S1c keyword parameters once per call.
+
+    Returns ``(mapping, foreign_or_error)`` where *mapping* is ``None`` on a
+    class-map validation failure and *foreign_or_error* then carries
+    ``{"code": "CLASS_MAP_INVALID", "message": ...}``; on success it is a
+    sorted list of ``(label, by_id_set)`` for every existing foreign root.
+    A PATH that is not an existing directory is skipped silently.
+    """
+    try:
+        mapping = parse_class_map(class_map)
+    except ClassMapError as exc:
+        return None, {"code": "CLASS_MAP_INVALID", "message": str(exc)}
+
+    entries: dict[str, str] = {}
+    for entry in corpus_roots:
+        label, sep, path = str(entry).partition("=")
+        if not sep or not label or not path:
+            # A malformed corpus-root flag cannot be used for resolution; like
+            # a missing directory it contributes nothing (no error contract
+            # exists for this input).
+            continue
+        entries[label] = path
+    foreign: list[tuple[str, set[str]]] = []
+    for label, path in sorted(entries.items()):
+        if not os.path.isdir(path):
+            continue  # absent foreign root: skipped silently, resolver-feed only
+        feed = scan_corpus(path, label)
+        foreign.append((label, set(feed.by_id.keys())))
+    return mapping, foreign
+
+
+def _invalid_class_map_envelope(
+    root: str, corpus: str, message: str
+) -> dict:
+    return _error_envelope(root, corpus, "CLASS_MAP_INVALID", message)
+
+
+def _reference_findings_for_doc(
+    rel_path: str,
+    result: ParseResult,
+    source_label: str,
+    mapping: dict[str, str],
+    scan: "CorpusScan",
+    foreign: list[tuple[str, set[str]]],
+) -> list[Finding]:
+    """Reference findings of one document, appended after its parse findings."""
+    return find_reference_findings(
+        result,
+        rel_path,
+        source_label,
+        mapping,
+        set(scan.by_id.keys()),
+        set(scan.alias_map.keys()),
+        foreign,
+    )
 
 
 class CorpusScan:
@@ -156,7 +229,7 @@ def _ancestor_dicts(element: Element) -> list[dict]:
     ]
 
 
-def _doc_dict(rel_path: str, doc: Element) -> dict:
+def _doc_dict(rel_path: str, doc: Element, mapping: Optional[dict[str, str]] = None) -> dict:
     return {
         "id": doc.id,
         "version": doc.version,
@@ -164,6 +237,7 @@ def _doc_dict(rel_path: str, doc: Element) -> dict:
         "label": doc.label,
         "annotation": doc.annotation,
         "status": doc.status,
+        "class": classify_path(rel_path, mapping or {}),
     }
 
 
@@ -216,11 +290,20 @@ def _invalid_id_envelope(root: str, corpus: str, identifier: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def outline(root: str, corpus: str, doc_id: str) -> dict:
+def outline(root: str, corpus: str, doc_id: str, *, class_map=(), corpus_roots=()) -> dict:
     """Resolve *doc_id* within *root* and return the JSON-serializable envelope."""
 
     def error_envelope(code: str, message: str, candidates: Optional[list[str]] = None) -> dict:
         return _error_envelope(root, corpus, code, message, candidates)
+
+    # 0. Invalid class-map entry: rejected before any scan; audit stays [].
+    mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
+    if mapping is None:
+        assert isinstance(foreign_or_error, dict)
+        return _invalid_class_map_envelope(
+            root, corpus, foreign_or_error["message"]
+        )
+    foreign = foreign_or_error
 
     # 1. Invalid ID format: unresolved, never scanned, no candidates.
     if not ID_RE.match(doc_id):
@@ -264,6 +347,7 @@ def outline(root: str, corpus: str, doc_id: str) -> dict:
             "children": [child_dict(child) for child in element.children],
         }
 
+    extra_findings = _reference_findings_for_doc(rel, parsed, corpus, mapping, scan, foreign)
     return {
         "ok": True,
         "corpus": {"label": corpus, "root": root},
@@ -273,10 +357,11 @@ def outline(root: str, corpus: str, doc_id: str) -> dict:
             "path": rel,
             "label": doc.label,
             "annotation": doc.annotation,
+            "class": classify_path(rel, mapping),
         },
         "children": [child_dict(child) for child in doc.children],
         "index": {"status": "fresh"},
-        "audit": [_audit_entry(f) for f in parsed.findings],
+        "audit": [_audit_entry(f) for f in list(parsed.findings) + extra_findings],
     }
 
 
@@ -285,8 +370,17 @@ def outline(root: str, corpus: str, doc_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def list_documents(root: str, corpus: str) -> dict:
+def list_documents(root: str, corpus: str, *, class_map=(), corpus_roots=()) -> dict:
     """List every governed document under *root*, sorted by relative path."""
+    # 0. Invalid class-map entry: rejected before any scan; audit stays [].
+    mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
+    if mapping is None:
+        assert isinstance(foreign_or_error, dict)
+        return _invalid_class_map_envelope(
+            root, corpus, foreign_or_error["message"]
+        )
+    foreign = foreign_or_error
+
     scan = scan_corpus(root, corpus)
     if scan.out_of_corpus_error is not None:
         return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
@@ -304,10 +398,13 @@ def list_documents(root: str, corpus: str) -> dict:
                 "version": doc.version,
                 "status": doc.status,
                 "annotation": doc.annotation,
+                "class": classify_path(rel, mapping),
             }
         )
-        # Findings aggregate in document order (scan order), then finding order.
-        audit.extend(_audit_entry(f) for f in result.findings)
+        # Findings aggregate in document order (scan order): the document's own
+        # parse findings first, then its reference findings (S1c).
+        extra_findings = _reference_findings_for_doc(rel, result, corpus, mapping, scan, foreign)
+        audit.extend(_audit_entry(f) for f in list(result.findings) + extra_findings)
 
     return {
         "ok": True,
@@ -323,8 +420,17 @@ def list_documents(root: str, corpus: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def open_element(root: str, corpus: str, element_id: str) -> dict:
+def open_element(root: str, corpus: str, element_id: str, *, class_map=(), corpus_roots=()) -> dict:
     """Open one structural element (document/L1/L2) of the corpus by exact ID."""
+    # 0. Invalid class-map entry: rejected before any scan; audit stays [].
+    mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
+    if mapping is None:
+        assert isinstance(foreign_or_error, dict)
+        return _invalid_class_map_envelope(
+            root, corpus, foreign_or_error["message"]
+        )
+    foreign = foreign_or_error
+
     if not ID_RE.match(element_id):
         return _invalid_id_envelope(root, corpus, element_id)
 
@@ -359,13 +465,14 @@ def open_element(root: str, corpus: str, element_id: str) -> dict:
     assert doc is not None
     _link_parents(doc)
 
+    extra_findings = _reference_findings_for_doc(rel, owning, corpus, mapping, scan, foreign)
     return {
         "ok": True,
         "corpus": {"label": corpus, "root": root},
-        "doc": _doc_dict(rel, doc),
+        "doc": _doc_dict(rel, doc, mapping),
         "element": _element_with_body(element),
         "index": {"status": "fresh"},
-        "audit": [_audit_entry(f) for f in owning.findings],
+        "audit": [_audit_entry(f) for f in list(owning.findings) + extra_findings],
     }
 
 
@@ -374,8 +481,17 @@ def open_element(root: str, corpus: str, element_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def resolve(root: str, corpus: str, identifier: str) -> dict:
+def resolve(root: str, corpus: str, identifier: str, *, class_map=(), corpus_roots=()) -> dict:
     """Resolve *identifier* (live ID or single ``@replaces`` hop) to identity."""
+    # 0. Invalid class-map entry: rejected before any scan; audit stays [].
+    mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
+    if mapping is None:
+        assert isinstance(foreign_or_error, dict)
+        return _invalid_class_map_envelope(
+            root, corpus, foreign_or_error["message"]
+        )
+    foreign = foreign_or_error
+
     if not ID_RE.match(identifier):
         return _invalid_id_envelope(root, corpus, identifier)
 
@@ -413,6 +529,7 @@ def resolve(root: str, corpus: str, identifier: str) -> dict:
         doc = owning.document
         assert doc is not None
         _link_parents(doc)
+        extra_findings = _reference_findings_for_doc(rel, owning, corpus, mapping, scan, foreign)
         return {
             "ok": True,
             "corpus": {"label": corpus, "root": root},
@@ -423,10 +540,10 @@ def resolve(root: str, corpus: str, identifier: str) -> dict:
                 "status": "current",
                 "chain": chain_ids,
             },
-            "doc": _doc_dict(rel, doc),
+            "doc": _doc_dict(rel, doc, mapping),
             "element": _element_identity(element),
             "index": {"status": "fresh"},
-            "audit": [_audit_entry(f) for f in owning.findings],
+            "audit": [_audit_entry(f) for f in list(owning.findings) + extra_findings],
         }
 
     # Case 2: identifier is not live — exactly one lookup in alias_map.
@@ -487,6 +604,7 @@ def resolve(root: str, corpus: str, identifier: str) -> dict:
     assert doc is not None
     _link_parents(doc)
 
+    extra_findings = _reference_findings_for_doc(rel, owning, corpus, mapping, scan, foreign)
     return {
         "ok": True,
         "corpus": {"label": corpus, "root": root},
@@ -497,8 +615,8 @@ def resolve(root: str, corpus: str, identifier: str) -> dict:
             "status": "alias",
             "chain": chain_ids,
         },
-        "doc": _doc_dict(rel, doc),
+        "doc": _doc_dict(rel, doc, mapping),
         "element": _element_identity(resolved_element),
         "index": {"status": "fresh"},
-        "audit": [_audit_entry(f) for f in owning.findings],
+        "audit": [_audit_entry(f) for f in list(owning.findings) + extra_findings],
     }
