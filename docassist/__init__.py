@@ -6,11 +6,17 @@ Public API:
   ``document -> L1 -> L2`` tree with findings;
 - :func:`outline` — resolve a document ID within a corpus root and return the
   read envelope;
+- :func:`list_documents` — list every governed document under a corpus root,
+  sorted by relative posix path;
+- :func:`open_element` — open one structural element (document/L1/L2) by exact
+  ID;
+- :func:`resolve` — resolve an identifier (live ID or ``@replaces`` alias
+  chain) to identity;
 - :func:`is_valid_id` — D1-A identifier format check.
 """
 
 from .metadata import is_valid_id
-from .read import outline
+from .read import list_documents, open_element, outline, resolve
 from .tree import Element, Finding, ParseResult, parse_document
 
 __version__ = "0.1.0"
@@ -21,6 +27,9 @@ __all__ = [
     "Finding",
     "ParseResult",
     "is_valid_id",
+    "list_documents",
+    "open_element",
     "outline",
     "parse_document",
+    "resolve",
 ]
