@@ -26,6 +26,9 @@ venv/
 .coverage
 htmlcov/
 
+# Docassist index cache (never committed, slice S2)
+.docassist/
+
 # OS
 .DS_Store
 Thumbs.db

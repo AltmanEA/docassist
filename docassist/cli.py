@@ -1,11 +1,13 @@
-"""Thin CLI for the docassist read operations (slice S1/S1b/S1c).
+"""Thin CLI for the docassist read operations (slice S1/S1b/S1c/S2).
 
 Usage:
 
-    python3 -m docassist outline --root DIR --corpus LABEL --doc ID  [flags]
-    python3 -m docassist list    --root DIR --corpus LABEL           [flags]
-    python3 -m docassist open    --root DIR --corpus LABEL --id ID   [flags]
-    python3 -m docassist resolve --root DIR --corpus LABEL --id ID   [flags]
+    python3 -m docassist outline  --root DIR --corpus LABEL --doc ID  [flags]
+    python3 -m docassist list     --root DIR --corpus LABEL           [flags]
+    python3 -m docassist open     --root DIR --corpus LABEL --id ID   [flags]
+    python3 -m docassist resolve  --root DIR --corpus LABEL --id ID   [flags]
+    python3 -m docassist reindex  --root DIR --corpus LABEL
+    python3 -m docassist mint     --root DIR --corpus LABEL --kind doc|element [--count N]
 
 where ``[flags]`` are the repeated slice-S1c options ``--class-map
 PREFIX=CLASS`` and ``--corpus-root LABEL=PATH`` on every subcommand. With no
@@ -14,19 +16,30 @@ PREFIX=CLASS`` and ``--corpus-root LABEL=PATH`` on every subcommand. With no
 defaults are NOT merged in. A malformed map entry is an envelope error
 (``CLASS_MAP_INVALID``, exit 1), never a usage error.
 
+Slice S2 subcommands (no class-map/corpus-root flags — neither depends on
+classes): ``reindex`` rebuilds the index cache under ``<root>/.docassist/``
+(the only file write); ``mint`` issues fresh Crockford Base32 identifiers
+taken against the current scan (live + alias ids) WITHOUT writing ANY corpus
+file. A diverged index cache answers ``INDEX_STALE`` (exit 1) everywhere,
+including ``mint``; ``reindex`` itself heals it. Usage violations (missing or
+bogus ``--kind`` via argparse choices, ``--count`` below 1) exit 2.
+
 Prints the response envelope as JSON (indent=2, ensure_ascii=False) to
 stdout. Exit codes: 0 when the envelope ok is true, 1 when it is false,
-2 on argparse usage errors. Stderr stays empty on success. Read-only:
-nothing is written anywhere.
+2 on argparse usage errors. Stderr stays empty on success. Read-only apart
+from the explicit ``reindex`` write.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
-from .read import list_documents, open_element, outline, resolve
+from .index import check_cache
+from .mint import mint_id
+from .read import list_documents, open_element, outline, reindex, resolve, scan_corpus
 
 # Repository defaults applied only when zero --class-map flags are given.
 DEFAULT_CLASS_MAP = ("CHANGELOGS=exempt", "sessions=decision-record")
@@ -96,10 +109,79 @@ def build_parser() -> argparse.ArgumentParser:
     resolve_p.add_argument("--id", required=True, help="Identifier to resolve.")
     _add_s1c_flags(resolve_p)
 
+    reindex_p = sub.add_parser(
+        "reindex", help="Rebuild the index cache of the corpus root."
+    )
+    reindex_p.add_argument("--root", required=True, help="Corpus root directory.")
+    reindex_p.add_argument("--corpus", required=True, help="Corpus label.")
+
+    mint_p = sub.add_parser(
+        "mint", help="Mint fresh identifiers without writing any corpus file."
+    )
+    mint_p.add_argument("--root", required=True, help="Corpus root directory.")
+    mint_p.add_argument("--corpus", required=True, help="Corpus label.")
+    mint_p.add_argument(
+        "--kind", required=True, choices=("doc", "element"),
+        help="Identifier kind: 'doc' (D- prefix) or 'element' (E- prefix).",
+    )
+    mint_p.add_argument(
+        "--count", type=int, default=1, metavar="N",
+        help="Number of identifiers to mint (default 1; must be >= 1).",
+    )
+
     return parser
 
 
-def _dispatch(args: argparse.Namespace) -> dict:
+def _mint_envelope(args: argparse.Namespace) -> dict:
+    """Build the ``mint`` envelope: scan-aware taken set, no writes anywhere."""
+    from .read import _error_envelope  # same envelope shape as every operation
+
+    if not os.path.isdir(args.root):
+        return _error_envelope(
+            args.root,
+            args.corpus,
+            "OUT_OF_CORPUS",
+            f"Root '{args.root}' does not exist or is not a directory; it is "
+            "outside any governed corpus",
+        )
+
+    verdict = check_cache(args.root, args.corpus)
+    if verdict.present and not verdict.matches:
+        return _error_envelope(
+            args.root,
+            args.corpus,
+            "INDEX_STALE",
+            f"The index cache under root '{args.root}' does not match the "
+            "corpus files; run 'docassist reindex' to rebuild it",
+        )
+
+    scan = scan_corpus(args.root, args.corpus)
+    taken: set[str] = set(scan.by_id.keys()) | set(scan.alias_map.keys())
+    minted: list[str] = []
+    for _ in range(args.count):
+        token = mint_id(args.kind, taken)
+        taken.add(token)
+        minted.append(token)
+
+    return {
+        "ok": True,
+        "corpus": {"label": args.corpus, "root": args.root},
+        "index": {"status": "fresh"},
+        "minted": minted,
+        "audit": [],
+    }
+
+
+def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
+    if args.command == "reindex":
+        return reindex(args.root, args.corpus)
+    if args.command == "mint":
+        if args.count < 1:
+            # Usage violation (target-task.md §4): argparse cannot express the
+            # positive-int domain, so report through parser.error -> exit 2.
+            parser.error(f"--count must be >= 1 (got {args.count})")
+        return _mint_envelope(args)
+
     # Defaults only when zero --class-map flags were passed; never merged.
     class_map = args.class_map if args.class_map else DEFAULT_CLASS_MAP
     corpus_roots = args.corpus_root or ()
@@ -126,8 +208,9 @@ def _dispatch(args: argparse.Namespace) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    env = _dispatch(args)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    env = _dispatch(args, parser)
     sys.stdout.write(json.dumps(env, indent=2, ensure_ascii=False))
     sys.stdout.write("\n")
     return 0 if env["ok"] else 1

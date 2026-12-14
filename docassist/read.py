@@ -29,6 +29,24 @@ Slice S1c additions (keyword parameters, defaults preserve prior behaviour):
   ``CROSS_CORPUS_REFERENCE`` (see :mod:`docassist.references`) are appended to
   the owning document's audit entries.
 
+Slice S2 additions (decisions D-S2-2/A + D-S2-5/A + D-S2-4/A):
+
+- index-cache freshness check on all four read operations (see
+  :mod:`docassist.index`): OUT_OF_CORPUS keeps priority over any index state;
+  no cache -> reads stay fresh from files and nothing is ever created;
+  diverged/corrupted/foreign cache -> ``INDEX_STALE`` error envelope
+  (``audit=[]``, message names ``reindex``), healed only by :func:`reindex`;
+- ``resolve`` walks retired identifiers transitively through
+  :func:`docassist.aliases.walk_alias`: current/alias keep their S1b forms
+  (the walk stops at the first live successor), ``ambiguous`` reports AMBIGUOUS
+  with sorted candidates, ``cycle`` reports ``ALIAS_CYCLE``;
+- advisory ``DUPLICATE_ALIAS``: one finding per claimant of a retired id
+  claimed by 2+ live elements, attached to the owning documents' audit arrays
+  like the S1c reference findings (only governed/glossary scopes scan);
+- public :func:`reindex` rebuilds the cache atomically and answers
+  ``index = {"status": "rebuilt", "documents": N}`` (the additional ``documents``
+  key is allowed); it never itself answers ``INDEX_STALE``.
+
 The shared corpus scan (:func:`scan_corpus`) parses every document the same way
 for all four operations.
 """
@@ -38,9 +56,11 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
+from .aliases import walk_alias
 from .classify import ClassMapError, classify_path, parse_class_map
+from .index import build_index_data, check_cache, collect_files, write_index
 from .metadata import ID_RE
-from .references import find_reference_findings
+from .references import SCANNED_CLASSES, find_reference_findings
 from .tree import Element, Finding, ParseResult, parse_document
 
 
@@ -55,6 +75,166 @@ def _error_envelope(root: str, corpus: str, code: str, message: str,
         "error": error,
         "corpus": {"label": corpus, "root": root},
         "index": {"status": "fresh"},
+        "audit": [],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Slice S2: index-cache gate, duplicate-alias advisories, reindex
+# ---------------------------------------------------------------------------
+
+
+def _stale_envelope(root: str, corpus: str) -> dict:
+    """``INDEX_STALE`` envelope (D-S2-5/A): message names ``reindex``, audit []."""
+    return _error_envelope(
+        root,
+        corpus,
+        "INDEX_STALE",
+        f"The index cache under root '{root}' does not match the corpus files; "
+        "run 'docassist reindex' to rebuild it",
+    )
+
+
+def _check_freshness(root: str, corpus: str):
+    """Cache gate of one read operation.
+
+    Returns None while reads may proceed (no cache, or matching cache);
+    otherwise the ``INDEX_STALE`` envelope. Never writes anything.
+    """
+    verdict = check_cache(root, corpus)
+    if verdict.present and not verdict.matches:
+        return _stale_envelope(root, corpus)
+    return None
+
+
+def _duplicate_alias_findings_for_doc(
+    rel_path: str,
+    result: ParseResult,
+    mapping: dict[str, str],
+    scan: "CorpusScan",
+) -> list[Finding]:
+    """``DUPLICATE_ALIAS`` advisories of one document (S2, D-S2-4/A).
+
+    A retired id claimed by 2+ live elements is a split: EVERY claimant gets
+    exactly one advisory (element_id = claimant's own id; message names the
+    retired id and the claimant count plus the phrase ``duplicate alias``).
+    Like the S1c reference findings, only documents whose scope class is
+    ``governed`` or ``glossary`` surface them; the owning document receives
+    the copy belonging to its element, deduplicated within the element.
+    """
+    if result.document is None:
+        return []
+    if classify_path(rel_path, mapping) not in SCANNED_CLASSES:
+        return []
+
+    findings: list[Finding] = []
+    seen: set[tuple[Optional[str], str]] = set()
+
+    def add(element: Element, retired: str, claimants: list) -> None:
+        if element.id is None:
+            return  # not addressable: a duplicate-alias entry could not bind
+        key = (element.id, retired)
+        if key in seen:
+            return
+        seen.add(key)
+        findings.append(
+            Finding(
+                code="DUPLICATE_ALIAS",
+                severity="advisory",
+                message=(
+                    f"Retired identifier '{retired}' is claimed by "
+                    f"{len(claimants)} live elements — duplicate alias: pick "
+                    "one successor explicitly or collapse the chain"
+                ),
+                element_id=element.id,
+                line=element.line,
+            )
+        )
+
+    for element in _iter_elements(result.document):
+        for retired in element.replaces:
+            claimants = scan.alias_map.get(retired)
+            if not claimants or len(claimants) <= 1:
+                continue
+            if any(entry_element.id == element.id and entry_rel == rel_path
+                   for entry_element, entry_rel in claimants):
+                add(element, retired, claimants)
+
+    findings.sort(key=lambda f: (f.line or 0, f.element_id or "", f.code, f.message))
+    return findings
+
+
+def _reference_findings_with_dupes_for_doc(
+    rel_path: str,
+    result: ParseResult,
+    source_label: str,
+    mapping: dict[str, str],
+    scan: "CorpusScan",
+    foreign: list[tuple[str, set[str]]],
+) -> list[Finding]:
+    """Reference findings + DUPLICATE_ALIAS advisories of one document."""
+    return (
+        _reference_findings_for_doc(rel_path, result, source_label, mapping, scan, foreign)
+        + _duplicate_alias_findings_for_doc(rel_path, result, mapping, scan)
+    )
+
+
+def reindex(root: str, corpus: str) -> dict:
+    """Rebuild the index cache of *root* and answer ``{"status": "rebuilt"}``.
+
+    The ONLY write operation: scans every readable ``*.md`` under *root*,
+    snapshots paths/hashes/live ids/replaced ids into
+    ``<root>/.docassist/index.json`` atomically, and returns the success
+    envelope ``ok=true``, ``index = {"status": "rebuilt", "documents": N}``,
+    ``audit=[]``. A nonexistent root keeps ``OUT_OF_CORPUS`` priority; the
+    stale state it heals is never reported as ``INDEX_STALE`` here.
+    """
+    files = collect_files(root)
+    if files is None:
+        return _error_envelope(
+            root,
+            corpus,
+            "OUT_OF_CORPUS",
+            f"Root '{root}' does not exist or is not a directory; "
+            "it is outside any governed corpus",
+        )
+
+    # One hash read per file, reused for both the snapshot and the parse.
+    entries: list[tuple[str, dict]] = []
+    parsed_docs = 0
+    for rel, digest in files.items():
+        full = os.path.join(root, *rel.split("/"))
+        try:
+            with open(full, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            entries.append((rel, {"content_hash": digest, "doc_id": None,
+                                  "ids": [], "replaces": []}))
+            continue
+        result = parse_document(text, path=rel)
+        if result.document is None:
+            # Not a document (no H1): hashed in the snapshot, invisible IDs.
+            entries.append((rel, {"content_hash": digest, "doc_id": None,
+                                  "ids": [], "replaces": []}))
+            continue
+        parsed_docs += 1
+        doc = result.document
+        ids: list[str] = []
+        replaces: list[str] = []
+        for element in _iter_elements(doc):
+            if element.id is not None:
+                ids.append(element.id)
+            for retired in element.replaces:
+                replaces.append(retired)
+        entries.append((rel, {"content_hash": digest, "doc_id": doc.id,
+                              "ids": ids, "replaces": replaces}))
+
+    data = build_index_data(root, corpus, entries)
+    write_index(root, data)
+    return {
+        "ok": True,
+        "corpus": {"label": corpus, "root": root},
+        "index": {"status": "rebuilt", "documents": parsed_docs},
         "audit": [],
     }
 
@@ -313,6 +493,11 @@ def outline(root: str, corpus: str, doc_id: str, *, class_map=(), corpus_roots=(
             f"(expected 'D-'/'E-' + 10 uppercase Crockford Base32 characters)",
         )
 
+    # 1b. Index-cache gate (S2): diverged cache blocks any read of it.
+    stale = _check_freshness(root, corpus)
+    if stale is not None:
+        return stale
+
     scan = scan_corpus(root, corpus)
     matches = [(rel, result) for rel, result in scan.documents
                if result.document is not None and result.document.id == doc_id]
@@ -347,7 +532,9 @@ def outline(root: str, corpus: str, doc_id: str, *, class_map=(), corpus_roots=(
             "children": [child_dict(child) for child in element.children],
         }
 
-    extra_findings = _reference_findings_for_doc(rel, parsed, corpus, mapping, scan, foreign)
+    extra_findings = _reference_findings_with_dupes_for_doc(
+        rel, parsed, corpus, mapping, scan, foreign
+    )
     return {
         "ok": True,
         "corpus": {"label": corpus, "root": root},
@@ -385,6 +572,11 @@ def list_documents(root: str, corpus: str, *, class_map=(), corpus_roots=()) -> 
     if scan.out_of_corpus_error is not None:
         return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
 
+    # 1b. Index-cache gate (S2), after the OUT_OF_CORPUS check.
+    stale = _check_freshness(root, corpus)
+    if stale is not None:
+        return stale
+
     docs: list[dict] = []
     audit: list[dict] = []
     for rel, result in scan.documents:
@@ -402,8 +594,10 @@ def list_documents(root: str, corpus: str, *, class_map=(), corpus_roots=()) -> 
             }
         )
         # Findings aggregate in document order (scan order): the document's own
-        # parse findings first, then its reference findings (S1c).
-        extra_findings = _reference_findings_for_doc(rel, result, corpus, mapping, scan, foreign)
+        # parse findings first, then its reference and duplicate-alias findings.
+        extra_findings = _reference_findings_with_dupes_for_doc(
+            rel, result, corpus, mapping, scan, foreign
+        )
         audit.extend(_audit_entry(f) for f in list(result.findings) + extra_findings)
 
     return {
@@ -438,6 +632,11 @@ def open_element(root: str, corpus: str, element_id: str, *, class_map=(), corpu
     if scan.out_of_corpus_error is not None:
         return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
 
+    # 1b. Index-cache gate (S2), after the OUT_OF_CORPUS check.
+    stale = _check_freshness(root, corpus)
+    if stale is not None:
+        return stale
+
     matches = scan.by_id.get(element_id, [])
     if not matches:
         return _error_envelope(
@@ -465,7 +664,9 @@ def open_element(root: str, corpus: str, element_id: str, *, class_map=(), corpu
     assert doc is not None
     _link_parents(doc)
 
-    extra_findings = _reference_findings_for_doc(rel, owning, corpus, mapping, scan, foreign)
+    extra_findings = _reference_findings_with_dupes_for_doc(
+        rel, owning, corpus, mapping, scan, foreign
+    )
     return {
         "ok": True,
         "corpus": {"label": corpus, "root": root},
@@ -482,7 +683,7 @@ def open_element(root: str, corpus: str, element_id: str, *, class_map=(), corpu
 
 
 def resolve(root: str, corpus: str, identifier: str, *, class_map=(), corpus_roots=()) -> dict:
-    """Resolve *identifier* (live ID or single ``@replaces`` hop) to identity."""
+    """Resolve *identifier* (live ID or transitive ``@replaces`` chain) to identity."""
     # 0. Invalid class-map entry: rejected before any scan; audit stays [].
     mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
     if mapping is None:
@@ -499,56 +700,66 @@ def resolve(root: str, corpus: str, identifier: str, *, class_map=(), corpus_roo
     if scan.out_of_corpus_error is not None:
         return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
 
-    # Per target-task.md §3 (amended): the walk is ONE HOP.
-    #   - live identifier -> status "current", chain [identifier], unconditionally;
-    #   - not live -> look up alias map exactly once:
-    #       * one claimant -> status "alias", current = claimant's own live ID;
-    #       * multiple -> AMBIGUOUS with sorted candidates;
-    #       * none -> ID_UNRESOLVED "retired without successor".
-    # A node that is both live and replaced is contradictory data; we never
-    # walk through it, so chain has at most two entries.
+    # 1b. Index-cache gate (S2), after the OUT_OF_CORPUS check.
+    stale = _check_freshness(root, corpus)
+    if stale is not None:
+        return stale
 
-    chain_ids: list[str] = [identifier]
+    # Per target-task.md §3 (S2): the walk is TRANSITIVE through
+    # docassist.aliases.walk_alias — live wins at step 0 (a self-claim on a
+    # live id resolves "current" and never loops); otherwise every retired id
+    # is followed claimant by claimant, stopping at the FIRST live successor
+    # (never walking past it). Outcomes:
+    #   current/alias -> S1b envelope forms, chain from the walk;
+    #   unresolved    -> ID_UNRESOLVED "retired without successor";
+    #   ambiguous     -> AMBIGUOUS with sorted candidates, no winner picked;
+    #   cycle         -> ALIAS_CYCLE error (loop closure; unreachable through
+    #                    real documents, guarded for corrupted graph state).
 
-    # Case 1: identifier is live — resolve to itself, unconditional.
-    if identifier in scan.by_id:
-        matches = scan.by_id[identifier]
-        if len(matches) > 1:
-            candidates = [_candidate(m) for m in matches]
-            candidates.sort(key=lambda c: (c["path"], c["line"]))
-            return _error_envelope(
-                root,
-                corpus,
-                "AMBIGUOUS",
-                f"Identifier '{identifier}' resolves to more than one element under "
-                f"root '{root}'; pick one candidate explicitly",
-                candidates=candidates,
-            )
-        element, rel = matches[0]
+    walk_result = walk_alias(scan.alias_map, scan.by_id, identifier)
+
+    def _success(resolved_element: Element, rel: str, status: str,
+                 chain_ids: list[str], current: str) -> dict:
         owning = next(result for r, result in scan.documents if r == rel)
         doc = owning.document
         assert doc is not None
         _link_parents(doc)
-        extra_findings = _reference_findings_for_doc(rel, owning, corpus, mapping, scan, foreign)
+        extra_findings = _reference_findings_with_dupes_for_doc(
+            rel, owning, corpus, mapping, scan, foreign
+        )
         return {
             "ok": True,
             "corpus": {"label": corpus, "root": root},
             "identity": {
                 "requested": identifier,
-                "current": identifier,
-                "kind": element.kind,
-                "status": "current",
+                "current": current,
+                "kind": resolved_element.kind,
+                "status": status,
                 "chain": chain_ids,
             },
             "doc": _doc_dict(rel, doc, mapping),
-            "element": _element_identity(element),
+            "element": _element_identity(resolved_element),
             "index": {"status": "fresh"},
             "audit": [_audit_entry(f) for f in list(owning.findings) + extra_findings],
         }
 
-    # Case 2: identifier is not live — exactly one lookup in alias_map.
-    claimants = scan.alias_map.get(identifier)
-    if not claimants:
+    def _ambiguous(candidates: list, message: str) -> dict:
+        ordered = [_candidate(c) for c in candidates]
+        ordered.sort(key=lambda c: (c["path"], c["line"]))
+        return _error_envelope(root, corpus, "AMBIGUOUS", message, candidates=ordered)
+
+    if walk_result.kind == "cycle":
+        tail = walk_result.chain[-1] if len(walk_result.chain) > 1 else identifier
+        return _error_envelope(
+            root,
+            corpus,
+            "ALIAS_CYCLE",
+            f"Alias chain starting at '{identifier}' cycles back to "
+            f"'{tail}': the @replaces chain under root '{root}' contains a "
+            "loop; no terminal successor exists",
+        )
+
+    if walk_result.kind == "unresolved":
         return _error_envelope(
             root,
             corpus,
@@ -556,67 +767,24 @@ def resolve(root: str, corpus: str, identifier: str, *, class_map=(), corpus_roo
             f"Identifier '{identifier}' was retired without successor "
             f"under root '{root}'",
         )
-    if len(claimants) > 1:
-        candidates = [_candidate(c) for c in claimants]
-        candidates.sort(key=lambda c: (c["path"], c["line"]))
-        return _error_envelope(
-            root,
-            corpus,
-            "AMBIGUOUS",
-            f"Retired identifier '{identifier}' is claimed by more than "
-            f"one element under root '{root}'; no winner is picked, pick "
-            "one candidate explicitly",
-            candidates=candidates,
-        )
 
-    # Single claimant: take its own live ID as current.
-    element, _rel = claimants[0]
-    current = element.id
-    chain_ids.append(current)
-
-    # Defensive guard: every successor is a live element with its own ID, so
-    # the claimant cannot be missing from by_id; if this ever fired it would
-    # indicate corrupted corpus state. We refuse rather than crash.
-    matches = scan.by_id.get(current)
-    if not matches:
-        return _error_envelope(
-            root,
-            corpus,
-            "INCONSISTENT",
-            f"Claimant of retired identifier '{identifier}' has no live entry "
-            f"in the ID index under root '{root}'; inconsistent corpus",
+    if walk_result.kind == "ambiguous":
+        split_message = (
+            f"Retired identifier '{walk_result.chain[-1]}' is claimed by more "
+            f"than one element under root '{root}'; no winner is picked, pick "
+            "one candidate explicitly"
         )
-    if len(matches) > 1:
-        candidates = [_candidate(m) for m in matches]
-        candidates.sort(key=lambda c: (c["path"], c["line"]))
-        return _error_envelope(
-            root,
-            corpus,
-            "AMBIGUOUS",
+        return _ambiguous(walk_result.claimants, split_message)
+
+    # kinds current | alias: final is the first live (element, rel) of the walk.
+    current = walk_result.chain[-1]
+    terminal_entries = scan.by_id.get(current, [])
+    if len(terminal_entries) > 1:
+        return _ambiguous(
+            terminal_entries,
             f"Identifier '{current}' resolves to more than one element under "
             f"root '{root}'; pick one candidate explicitly",
-            candidates=candidates,
         )
-
-    resolved_element, rel = matches[0]
-    owning = next(result for r, result in scan.documents if r == rel)
-    doc = owning.document
-    assert doc is not None
-    _link_parents(doc)
-
-    extra_findings = _reference_findings_for_doc(rel, owning, corpus, mapping, scan, foreign)
-    return {
-        "ok": True,
-        "corpus": {"label": corpus, "root": root},
-        "identity": {
-            "requested": identifier,
-            "current": current,
-            "kind": resolved_element.kind,
-            "status": "alias",
-            "chain": chain_ids,
-        },
-        "doc": _doc_dict(rel, doc, mapping),
-        "element": _element_identity(resolved_element),
-        "index": {"status": "fresh"},
-        "audit": [_audit_entry(f) for f in list(owning.findings) + extra_findings],
-    }
+    resolved_element, rel = terminal_entries[0]
+    status = "current" if walk_result.kind == "current" else "alias"
+    return _success(resolved_element, rel, status, walk_result.chain, current)

@@ -12,11 +12,13 @@ Public API:
   ID;
 - :func:`resolve` — resolve an identifier (live ID or ``@replaces`` alias
   chain) to identity;
+- :func:`reindex` — rebuild the index cache of a corpus root atomically
+  (the only write operation; slice S2);
 - :func:`is_valid_id` — D1-A identifier format check.
 """
 
 from .metadata import is_valid_id
-from .read import list_documents, open_element, outline, resolve
+from .read import list_documents, open_element, outline, reindex, resolve
 from .tree import Element, Finding, ParseResult, parse_document
 
 __version__ = "0.1.0"
@@ -31,5 +33,6 @@ __all__ = [
     "open_element",
     "outline",
     "parse_document",
+    "reindex",
     "resolve",
 ]
