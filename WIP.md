@@ -18,7 +18,8 @@
 - [x] Principles consilium: run `sess-impl-principles` (consensus in `sessions/sess-impl-principles/consensus-doc.md`)
 - [x] Operator decisions D1–D3 recorded (§6): D1-A (topology + derived label), D2-A (no stored level axis), D3-A (Documentator sole writer)
 - [x] Transfer adopted principles into `docs/spec/project-concept/index.md` via Documentation Worker (0.4.0, commit `c0c72d1`)
-- [ ] Implementation design (separate session, after principles)
-- [ ] First version build (slices defined by the implementation design)
+- [x] Implementation design consilium: run `sess-impl-design-2` (consensus in `sessions/sess-impl-design-2/consensus-doc.md`)
+- [ ] Operator decisions D1–D3 on implementation design (ID format, metadata syntax, v1 atomicity)
+- [ ] First version build (slices S1–S4 defined by the implementation design)
 
 ## Archived
