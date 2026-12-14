@@ -11,16 +11,13 @@
 - [ ] Baseline measurement and pilot thresholds (concept §11)
 - [ ] Atomic cutover, or rollback to the old system
 
-## Implementation: Documentation Assistant — first version
+## Implementation: Documentation Assistant
 
-- [x] Council review of implementation design (6 roles, 1 discussion round; consensus in `sessions/sess-impl-design/consensus-doc.md`)
-- [ ] Operator decisions D1–D4 (`sessions/sess-impl-design/consensus-doc.md` §8)
-- [ ] Apply contract edits to implementation design (v0.1 → v0.2)
-- [ ] Slice 0: parser + element model + fixtures (lossless round-trip)
-- [ ] Slice 1: read — tree/show/resolve + annotation presence flags
-- [ ] Slice 2: identity — mint, aliases, uniqueness (D2)
-- [ ] Slice 3: audit — duplicate ID, missing annotation, depth; then dangling refs/glossary
-- [ ] Slice 4: edit + change report, end-to-end through Documentation Worker
-- [ ] Corpus-unchanged test repeated in every changeset
+- [x] Annul the first implementation-design session (`sessions/sess-impl-design/ANNULLED.md`)
+- [x] Prepare the launch prompt for the principles consilium (`sessions/sess-impl-principles/launch-prompt.md`)
+- [ ] Principles consilium: run `sess-impl-principles` (operating principles of the Documentator)
+- [ ] Operator decisions from the principles consilium
+- [ ] Implementation design (separate session, after principles)
+- [ ] First version build (slices defined by the implementation design)
 
 ## Archived
