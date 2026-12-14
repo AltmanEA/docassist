@@ -1,0 +1,1 @@
+"""S1a reading-path tests for docassist (unittest, stdlib only)."""

@@ -21,5 +21,10 @@
 - [x] Implementation design consilium: run `sess-impl-design-2` (consensus in `sessions/sess-impl-design-2/consensus-doc.md`)
 - [x] Operator decisions D1–D3 recorded: D1-A (opaque `D-`/`E-` Base32 IDs), D2-A (inline HTML-comment metadata line), D3-A (single-document atomic apply in v1)
 - [ ] First version build (slices S1–S4 defined by the implementation design)
+  - [x] S1a: tree parser + metadata line + `outline` envelope + CLI (63 tests green; `docassist/`, run `sessions/sess-build-s1/impl-run-2026-12-14T11-25-00-1/`)
+  - [ ] S1b: `list`, `open`, `resolve` + remaining read-only audit (dangling reference, term without entry)
+  - [ ] S2: minter, on-demand index cache + `reindex`, stale detection, split/merge resolution
+  - [ ] S3: element-intent, `prepare`/`apply`, changelog, precondition hash, negative paths
+  - [ ] S4: Council/Worker call contract, approval digest, transport commit, cross-corpus move, split/merge
 
 ## Archived
