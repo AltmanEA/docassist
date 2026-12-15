@@ -124,3 +124,9 @@ byte-identical to the moving document is treated as that crash state and
 overwritten through the converge rule; MOVE_COLLISION fires only for a
 DIFFERENT live document holding the same ID or a NON-IDENTICAL occupant at the
 destination path — refusals always write nothing anywhere.
+
+## Split & merge manifest: changed_paths for topology operations (slice S4c)
+
+`split_document(root, corpus, doc_id, plan_path=..., changelog=...)` splits ONE old document into N>=2 new files within a single root. Its success envelope's `changed_paths` is a plain LIST (not an object like move): `[old_rel, *new_rels, <changelog rel>]`, with `.docassist/index.json` appended last ONLY if the index cache existed BEFORE split ran (absent caches are never created). Re-running the identical split after a crash converges via the changelog marker—the second invocation sees the record exists and returns byte-stable results without rewriting documents. The caller commits exactly those paths as one atomic commit per side (root-relative POSIX paths).
+
+`merge_documents(root, corpus, into_id, from_ids=[...], changelog=...)` absorbs N>=2 documents INTO one survivor. Survivor metadata gains absorbed ids in @replaces (deduped), bumps @version by +1 (absent counts '0'), and appends every L1 section from all absorbed files BYTE-EXACTLY IN FROM_IDS ORDER. Absorbed files are removed. Success envelope `changed_paths` includes the survivor rel, each absorbed file's rel (pre-deletion location), and changelog rel—cache appended similarly. Crash-convergence: if sections are already present AND absorbed files are gone, a "record lost" half-state re-run APPENDS ONLY THE RECORD LINE without touching survivor bytes or version again. Both split and merge refuse with MALFORMED_PLAN for duplicate flags, out-of-corpus gates, and other violations that must write NOTHING anywhere.

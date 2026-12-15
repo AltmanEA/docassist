@@ -13,6 +13,10 @@ Usage:
     python3 -m docassist move     --root SRC --corpus L1 --doc ID --to-root DST
                                  --to-corpus L2 [--to-path REL] [--changelog P]
                                  [--to-changelog P]
+    python3 -m docassist split    --root DIR --corpus LABEL --doc D-...
+                                 --plan FILE [--changelog P]
+    python3 -m docassist merge    --root DIR --corpus LABEL --into D-...
+                                 --from D-... (repeatable) [--changelog P]
 
 where ``[flags]`` are the repeated slice-S1c options ``--class-map
 PREFIX=CLASS`` and ``--corpus-root LABEL=PATH`` on every subcommand. With no
@@ -232,6 +236,50 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    split_p = sub.add_parser(
+        "split",
+        help="Split one document into N>=2 new files under the same root.",
+    )
+    split_p.add_argument("--root", required=True, help="Corpus root directory.")
+    split_p.add_argument("--corpus", required=True, help="Corpus label.")
+    split_p.add_argument("--doc", required=True, help="Document identifier (D-...).")
+    split_p.add_argument(
+        "--plan", required=True, metavar="FILE",
+        help=(
+            "Path to the split-plan JSON file describing the N>=2-way split "
+            "(L1 section assignments)."
+        ),
+    )
+    split_p.add_argument(
+        "--changelog", default=None, metavar="PATH",
+        help=(
+            "Exempt per-corpus changelog document (split-out record); defaults "
+            "to <root>/CHANGELOGS/<corpus>.md."
+        ),
+    )
+
+    merge_p = sub.add_parser(
+        "merge",
+        help="Merge N>=2 absorbed documents INTO one surviving document.",
+    )
+    merge_p.add_argument("--root", required=True, help="Corpus root directory.")
+    merge_p.add_argument("--corpus", required=True, help="Corpus label.")
+    merge_p.add_argument("--into", required=True, metavar="D-...", help="Surviving document ID.")
+    merge_p.add_argument(
+        "--from", action="append", required=True, dest="from_ids", metavar="D-...",
+        help=(
+            "Absorbed document ID (repeatable; every from flag must name a distinct "
+            "identity). Self-absorption (--into appearing among --from) is refused."
+        ),
+    )
+    merge_p.add_argument(
+        "--changelog", default=None, metavar="PATH",
+        help=(
+            "Exempt per-corpus changelog document (merge-in record); defaults to "
+            "<root>/CHANGELOGS/<corpus>.md."
+        ),
+    )
+
     return parser
 
 
@@ -364,6 +412,24 @@ def _move_envelope(args: argparse.Namespace) -> dict:
     )
 
 
+def _split_envelope(args: argparse.Namespace) -> dict:
+    """Delegate to :func:`docassist.topology.split_document` (slice S4c)."""
+    from .topology import split_document
+
+    return split_document(
+        args.root, args.corpus, args.doc, plan_path=args.plan, changelog=args.changelog,
+    )
+
+
+def _merge_envelope(args: argparse.Namespace) -> dict:
+    """Delegate to :func:`docassist.topology.merge_documents` (slice S4c)."""
+    from .topology import merge_documents
+
+    return merge_documents(
+        args.root, args.corpus, args.into, args.from_ids, changelog=args.changelog,
+    )
+
+
 def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
     if args.command == "reindex":
         return reindex(args.root, args.corpus)
@@ -379,6 +445,10 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
         return _apply_envelope(args)
     if args.command == "move":
         return _move_envelope(args)
+    if args.command == "split":
+        return _split_envelope(args)
+    if args.command == "merge":
+        return _merge_envelope(args)
 
     # Defaults only when zero --class-map flags were passed; never merged.
     class_map = args.class_map if args.class_map else DEFAULT_CLASS_MAP
