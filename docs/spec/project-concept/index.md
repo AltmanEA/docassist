@@ -1,7 +1,7 @@
 # Project Concept: Documentation Assistant
 
 id: project-concept
-Version: 0.4.0
+Version: 0.5.0
 Status: active
 Abstraction: conceptual
 changelog-path: CHANGELOGS/project-concept.changes.md
@@ -131,6 +131,10 @@ The governed corpus is English-only. The style contract is part of the model, no
 
 The style contract governs prose. Tables and matrices are exempt: they may repeat a canonical term in cells and are not subject to one-claim-per-paragraph.
 
+The first mention of a controlled term in a document body marks the term with a `<dfn>` element (`<dfn>term</dfn>`): single-line, no attributes, no nested markup; the mark is the term-usage marker for structural audit. A malformed mark is a structural finding. Marks are scanned in section bodies only: code spans and blocks are excluded; tables are exempt; headings and annotations are not scanned.
+
+Inline HTML in the governed corpus is limited to a whitelist; the first version allows only the `<dfn>` element.
+
 Operator-facing communication remains Russian. It is conversation, not documentation, and is not stored in the corpus.
 
 ## 8. Glossary model
@@ -139,9 +143,9 @@ The glossary is the controlled vocabulary of the project and the single source o
 
 - Each term is an addressable element with a stable identifier.
 - A term entry carries its canonical form, definition, and status (canonical, synonym, deprecated).
-- A document may link to the term entry; the manual link is one-way. Backlinks from a term entry to elaborating elements are derived, not maintained by hand.
-- The first mention of a term in a document should link to the term entry; this is an advisory practice, not a structural requirement.
-- A term without an entry is a structural defect; a missing first-mention link is not.
+- Term usages are marked with the `<dfn>` element (§7); backlinks from a term entry to the elements that mark it are derived from the marks, not maintained by hand.
+- The first mention of a controlled term in a document body should carry the `<dfn>` mark; a missing mark is an advisory practice, not a structural requirement. Matching is exact and case-insensitive against the canonical and synonym forms of glossary entries; alternative word forms are recorded as synonyms, never inferred.
+- A `<dfn>` mark whose text matches no glossary entry is a structural defect (advisory in the first version); a missing mark is not. An unmarked term usage cannot be detected deterministically and is outside structural detection (accepted limitation).
 - Deprecated terms are recorded but not used in new text.
 - In an English-only corpus, Russian equivalents are not part of the corpus; they may appear only in operator conversation.
 
