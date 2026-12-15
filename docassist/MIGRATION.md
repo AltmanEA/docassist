@@ -134,8 +134,11 @@ On success the operator decides; no new approval gate is introduced:
 - the old corpus is moved to an archive path, retained for `git revert`
   rollback;
 - the framework corpus under `.council/` (if the host also runs the Council
-  framework) is **not** migrated here — it follows its own rules until a
-  separate decision; coexistence lasts only until that decision.
+  framework) is **not** part of the pilot and **not** migrated here — operator
+  decision 2026-12-15. The pilot (polygon, baseline, cutover) runs against a
+  host/polygon corpus only; the framework corpus stays on its own framework
+  rules throughout. A future migration of the framework corpus would be its
+  own separate decision, not implied by this one.
 
 Rollback at any point before the cutover commit is `git checkout` of the
 staging area (nothing live changed). After cutover, rollback is `git revert`
