@@ -8,7 +8,7 @@
 - [x] Council review of v0.2.0 (6 roles, 1 discussion round; consensus in `sessions/sess-concept-review-2/`)
 - [x] Apply review-2 text edits to project-concept (0.3.0)
 - [x] Operator decision (2026-12-15, revised same day): the `.council/` framework corpus does not participate in the pilot — polygon/baseline/cutover run against a host/polygon corpus only; the framework corpus stays on its own framework rules. **Revision (variant A):** the framework corpus IS allowed as read-only *source material* for the polygon copy (snapshot at a fixed pin, staging outside the live tree, marked non-normative); live framework trees (`council-dev/draft/`, `council-dev/docs/`, `../council/`) still never participate and are never migrated (recorded in `docassist/MIGRATION.md` Phase 5)
-- [ ] Test polygon: copy of the real corpus plus stress cases
+- [x] Test polygon: copy of the real corpus plus stress cases — snapshot of `council-dev/docs/spec/` at pin `f5cce93` (v3-dev, byte-identical git-archive extraction, 32 files) + 6 stress docs (deep tree w/ live refs, malformed dfn marks, dangling refs, oversized element, split candidate, merge pair) in `sessions/sess-docassist-pilot/polygon/` (gitignored, NON-NORMATIVE.md marker, docassist 0.1.0 from wheel in clean venv); provenance + audit runs in `sessions/sess-docassist-pilot/migration-log.jsonl` (pre-migration state: 409 MISSING_ID / 409 MISSING_ANNOTATION / 3 DEPTH_VIOLATION live-spec findings; stress cases add MALFORMED_MARKER×2, DANGLING_REFERENCE×2, TERM_WITHOUT_ENTRY×3 — all detected)
 - [ ] Baseline measurement and pilot thresholds (concept §11)
 - [ ] Atomic cutover, or rollback to the old system
 
