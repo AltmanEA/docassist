@@ -1,12 +1,22 @@
-"""Write path of the documentation assistant — slice S3a: ``prepare``.
+"""Write path of the documentation assistant — slices S3a/S3b.
 
-``prepare`` is the READ-ONLY half of the planned write workflow (target-task.md
+``prepare`` is the READ-ONLY half of the write workflow (target-task.md
 §Prepare behavior steps 1–10): it validates an element-intent, resolves every
 target by exact id against the SOURCE files, recomputes every per-op
 ``precondition_hash`` (D-S3-3), checks ``annotation_reviewed`` and returns a
 change report plus ``intent_digest`` — writing NOTHING anywhere (no corpus
 file, no cache directory, even on failing paths; the cache gate here only
 CHECKS freshness through the same read-only helper reads use).
+
+``apply`` is the WRITE half (slice S3b): it re-resolves and re-verifies
+EVERYTHING from the source files (never trusting the index), verifies the
+provided digest against a fresh recompute, refuses re-application through the
+durable changelog record, then serializes the ENTIRE target document into one
+temp file in the document's own directory, fsyncs it and commits it with
+exactly ONE :func:`os.replace`; the changelog record is appended afterwards
+with its own atomic replace (the window between the two renames is the S3c
+INCONSISTENT window); an EXISTING index cache is refreshed from the post-write
+scan, an absent cache is never created. Every refusal writes NOTHING anywhere.
 
 Envelope contract follows :mod:`docassist.read`: every answer carries
 ``corpus``/``index``/``audit``; failures carry ``error = {code, message}``.
@@ -23,14 +33,19 @@ metadata line in the target document's file makes its ``@id`` unresolvable, so
 its PARSE_ERROR finding pre-empts ID_UNRESOLVED for that very ``doc_id``
 (orchestrator decision 4). Foreign documents' findings are never included.
 
-Slice S3b will extend this module with the actual apply step; nothing here
-mutates any state.
+Slice S3b adds :func:`apply`, the actual write step described in the module
+docstring above; ``prepare`` itself remains strictly read-only.
 """
 
 from __future__ import annotations
 
+import os
+import re
+import tempfile
+
 from .aliases import walk_alias
 from .intent import intent_digest, mint_report_id, subtree_hash, validate_intent
+from .mint import mint_id
 from .read import (
     _audit_entry,
     _candidate,
@@ -300,8 +315,905 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
 
 
 # ---------------------------------------------------------------------------
-# Resolution helpers
+# apply (slice S3b) — the single-document atomic write
 # ---------------------------------------------------------------------------
+
+#: Canonical metadata-field order of a document line (D-S3-4/A). ``replaces``
+#: is an element-only field in the strict parser but stays last per contract.
+_DOC_FIELD_ORDER = ("id", "annotation", "version", "status", "changelog", "replaces")
+
+
+def _parse_metadata_fields(line: str) -> dict | None:
+    """Ordered ``{name: value}`` map of one well-formed metadata line, or None.
+
+    Uses the strict :func:`~docassist.metadata.parse_metadata_line` rules so
+    only parsable lines are ever rewritten; field ORDER follows canonical
+    :data:`_DOC_FIELD_ORDER` and unknown fields keep their original relative
+    order at the end.
+    """
+    from .metadata import COMMENT_OPEN, parse_metadata_line
+
+    text = line.strip()
+    if not text.startswith(COMMENT_OPEN):
+        return None
+    close_at = text.find("-->", len(COMMENT_OPEN))
+    if close_at < 0:
+        return None
+    if text[close_at + 3:].strip():
+        return None
+    inner = text[len(COMMENT_OPEN):close_at]
+    values: dict[str, str] = {}
+    for part in inner.split("|"):
+        m = re.match(r"^@([A-Za-z]+)\s*:\s*(.*)$", part.strip())
+        if m is None:
+            return None
+        values[m.group(1)] = m.group(2).strip()
+    known = [n for n in _DOC_FIELD_ORDER if n in values]
+    rest = [n for n in values if n not in _DOC_FIELD_ORDER]
+    ordered = {n: values[n] for n in known + rest}
+    # The shared parser rejects empty annotations, duplicates and bad ids on
+    # its own; reuse it as the authority for what counts as well-formed.
+    _, error = parse_metadata_line(line, is_document=True)
+    if error is not None:
+        # An element line (no version/status/changelog allowed there is fine to
+        # rewrite); retry the element form before giving up.
+        _, error = parse_metadata_line(line, is_document=False)
+        if error is not None:
+            return None
+    return ordered
+
+
+def _build_metadata_line(fields: dict) -> str:
+    """Render *fields* (ordered) as one metadata comment line."""
+    parts = [f"@{name}: {value}" for name, value in fields.items()]
+    return "<!-- " + " | ".join(parts) + " -->"
+
+
+_HEADING_LINE_RE = re.compile(r"^(#{1,6})(\s|$)")
+
+
+def _element_spans(lines: list[str], doc_start: int) -> dict[tuple[int, str], tuple[int, int]]:
+    """Span of every parsed structural element over 0-based line indices.
+
+    Keyed ``(line, label)`` because labels can repeat. An element's span runs
+    from its heading line to the line BEFORE the next heading of same-or-
+    shallower depth (end of file otherwise), exactly like the two-level tree
+    model; the document spans from its H1 likewise. Heading levels deeper than
+    the two-level model still bound spans (a skipped deep heading ends the
+    previous element's body even though the parser attaches its content).
+    """
+    heads: list[tuple[int, int]] = []  # (idx, level) of every ATX heading line
+    for idx in range(doc_start, len(lines)):
+        m = _HEADING_LINE_RE.match(lines[idx])
+        if m is not None:
+            heads.append((idx, len(m.group(1))))
+    spans: dict[tuple[int, str], tuple[int, int]] = {}
+    for pos, (h_idx, level) in enumerate(heads):
+        end = len(lines)
+        for n_idx, n_level in heads[pos + 1:]:
+            if n_level <= level:
+                end = n_idx
+                break
+        m = _HEADING_LINE_RE.match(lines[h_idx])
+        label = lines[h_idx][len(m.group(1)):].lstrip("#").rstrip("#").strip()
+        spans[(h_idx, label)] = (h_idx, end)
+    return spans
+
+
+def _find_doc_metadata_index(lines: list[str], doc_start: int) -> int | None:
+    """Index of the document's metadata line directly below its H1, else None."""
+    from .metadata import is_metadata_candidate
+
+    nxt = doc_start + 1
+    if nxt >= len(lines) or not is_metadata_candidate(lines[nxt]):
+        return None
+    return nxt
+
+
+def _paragraph_ranges(lines: list[str], start: int, end: int) -> list[tuple[int, int]]:
+    """Blank-line-separated paragraph ranges inside ``lines[start:end]``.
+
+    Metadata lines directly below headings inside the range never open or join
+    a paragraph; ranges are half-open ``[begin, finish)`` skipping blank
+    separator lines between paragraphs.
+    """
+    from .metadata import is_metadata_candidate
+
+    ranges: list[tuple[int, int]] = []
+    begin: int | None = None
+    i = start
+    while i < end:
+        line = lines[i]
+        is_meta = False
+        if is_metadata_candidate(line):
+            # A metadata-looking line is only excluded when it sits directly
+            # below a heading (otherwise it is ordinary body text per D2-A).
+            if i > start and _HEADING_LINE_RE.match(lines[i - 1]) is not None:
+                is_meta = True
+        if is_meta or not line.strip():
+            if begin is not None:
+                ranges.append((begin, i))
+                begin = None
+        elif begin is None:
+            begin = i
+        i += 1
+    if begin is not None:
+        ranges.append((begin, end))
+    return ranges
+
+
+def _atomic_write_bytes(path: str, payload: bytes) -> None:
+    """One atomic commit: temp file in *path*'s directory, fsync, os.replace.
+
+    The temp file is removed on any failure path (crash-contract hygiene);
+    no leftover temp names survive a refusal or an exception.
+    """
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".docassist-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _append_changelog(path: str, corpus: str, record: str) -> None:
+    """Append one record to the changelog document, atomically.
+
+    The canonical H1 header is ``# <corpus> changelog`` (D-S3-1/A — the LABEL,
+    never the file name); the first record creates the file with that header,
+    one blank line and the record; later applies append while preserving prior
+    bytes EXACTLY. A pre-existing file WITHOUT any H1 keeps its original text
+    untouched and gains the header + record after it (files without an H1-id
+    are legal and skipped by scan). The whole document is rewritten through
+    one temp file plus os.replace in the same directory (never in-place).
+    """
+    existing = ""
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            existing = fh.read()
+    from .tree import parse_document
+
+    has_h1 = bool(existing.strip()) and \
+        parse_document(existing, path="<changelog>").document is not None
+    header = f"# {corpus} changelog\n"
+    if not has_h1:
+        new_text = header + "\n" + (existing or "") + record + "\n"
+    else:
+        if not existing.endswith("\n"):
+            existing += "\n"
+        new_text = existing + record + "\n"
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    _atomic_write_bytes(path, new_text.encode("utf-8"))
+
+
+def _changelog_record(intent_id: str, digest: str, doc_id: str, v_before: str,
+                      v_after: str, elements_field: str, summary: str) -> str:
+    """One markdown changelog record line (D-S3-1/A template literal)."""
+    return (f"- intent {intent_id} digest {digest} doc {doc_id} "
+            f"v{v_before}->v{v_after} elements {elements_field}: {summary}")
+
+
+def _one_line_summary(op: dict, resolved_id: str) -> str:
+    """The record's trailing ``<one_line-summary>``: rationale, sanitized."""
+    text = (op.get("rationale") or "").replace("\n", " ").strip()
+    if not text:
+        text = f"{op['op']} on '{resolved_id}'"
+    return text
+
+
+class _DocRewriter:
+    """In-memory line-buffer editor for the target document.
+
+    Holds the original file text and produces the serialized replacement text.
+    Every buffered edit carries the ORIGINAL 0-based line index it refers to;
+    ``serialize`` consumes them in DESCENDING original-index order (the
+    contract's delete-safe processing) over one shared cursor, so earlier
+    edits never disturb later positions. Overlapping spans are refused by the
+    caller before any edit is planned.
+    """
+
+    def __init__(self, original_text: str, rel_path: str) -> None:
+        self.original_text = original_text
+        self.rel_path = rel_path
+        self.lines = original_text.splitlines()
+        self.ends_with_newline = original_text.endswith("\n")
+        result = _parse_for_lines(self.lines)
+        self.doc_start = result["doc_start"]
+        self.spans = result["spans"]
+        # Each entry: (orig_start, orig_end_exclusive, kind, payload).
+        #   "replace": payload list[str], replaces lines [start, end);
+        #   "delete":  no payload, drops lines [start, end);
+        #   "insert":  payload list[str], inserted AFTER line start-1, i.e.
+        #              an EMPTY range positioned at that boundary.
+        self.actions: list[tuple[int, int, str, object]] = []
+
+    # -- span helpers -------------------------------------------------------
+
+    def heading_line_of(self, element_line: int | None) -> int:
+        """0-based line index of an element's heading from its parsed line."""
+        assert element_line is not None  # every resolved tree element has one
+        return element_line - 1
+
+    def locate_by_line(self, heading_idx: int) -> tuple[int, int]:
+        """The span whose heading sits at *heading_idx* (0-based)."""
+        for (_h_idx, _label), span in self.spans.items():
+            if span[0] == heading_idx:
+                return span
+        raise AssertionError(
+            f"no element heading on line {heading_idx + 1} of {self.rel_path}"
+        )  # pragma: no cover
+
+    def replace_range(self, start: int, end: int, block: list[str]) -> None:
+        """Replace original lines ``[start, end)`` with *block*."""
+        self.actions.append((start, end, "replace", list(block)))
+
+    def remove_range(self, start: int, end: int) -> None:
+        """Delete original lines ``[start, end)`` entirely."""
+        self.actions.append((start, end, "delete", None))
+
+    def insert_after_line(self, idx: int, block: list[str],
+                          *, consume_blank: bool = False) -> None:
+        """Insert *block* after original line *idx* (idx may be -1 for top).
+
+        With *consume_blank* the single blank separator line immediately after
+        *idx* is absorbed into the insertion window instead of surviving next
+        to the block (insert-after anchor semantics pinned by S3b tests).
+        """
+        end = idx + 1
+        if consume_blank and end < len(self.lines) and not self.lines[end].strip():
+            end += 1
+        self.actions.append((idx + 1, end, "insert", list(block)))
+
+    def serialize(self) -> str:
+        """Consume every buffered action and render the new file text."""
+        out: list[str] = []
+        pos = 0  # first not-yet-emitted original line index
+        for start, end, _kind, payload in sorted(
+                self.actions, key=lambda a: (a[0], a[1])):
+            if start > pos:
+                out.extend(self.lines[pos:start])
+            if payload:
+                out.extend(payload)
+            pos = max(pos, end)
+        out.extend(self.lines[pos:])
+        return "\n".join(out) + ("\n" if self.ends_with_newline else "")
+
+
+def _parse_for_lines(lines: list[str]) -> dict:
+    """Heading spans over a raw line list (shared by locator/rewriter)."""
+    doc_start: int | None = None
+    for idx, raw in enumerate(lines):
+        m = _HEADING_LINE_RE.match(raw)
+        if m is not None and len(m.group(1)) == 1:
+            doc_start = idx
+            break
+    assert doc_start is not None  # caller guarantees a parsed document
+    return {"doc_start": doc_start, "spans": _element_spans(lines, doc_start)}
+
+
+def _resolve_target_in_scan(scan, identifier: str):
+    """Resolve within one scan; returns ``(element, owner_rel)`` or raises.
+
+    Element-level failures keep the exact prepare wording so both halves of
+    the workflow answer identically for an unresolvable id (ID_UNRESOLVED
+    naming the token). Document-level resolution lives in ``_apply_checked``.
+    """
+    walk = walk_alias(scan.alias_map, scan.by_id, identifier)
+    if walk.kind == "cycle":
+        raise _GateError(
+            "ID_UNRESOLVED",
+            f"Identifier '{identifier}' was retired into an alias cycle under "
+            "root; no terminal successor exists",
+        )
+    if walk.kind == "unresolved":
+        raise _GateError(
+            "ID_UNRESOLVED",
+            f"No element with identifier '{identifier}' found under root "
+            "(exact-id resolution only; retired without successor)",
+        )
+    if walk.kind == "ambiguous":
+        candidates = [_candidate(c) for c in walk.claimants]
+        candidates.sort(key=lambda c: (c["path"], c["line"] or 0))
+        raise _GateError(
+            "AMBIGUOUS",
+            f"Retired identifier '{walk.chain[-1]}' is claimed by more than one "
+            "element under root; no winner is picked, pick one candidate "
+            "explicitly",
+            candidates,
+        )
+    current = walk.chain[-1]
+    entries = scan.by_id.get(current, [])
+    if len(entries) > 1:
+        raise _GateError(
+            "ID_UNRESOLVED",
+            f"Identifier '{current}' resolves to more than one element under "
+            "root; exact-id resolution refuses to pick a winner",
+        )
+    return entries[0]
+
+
+class _GateError(Exception):
+    """Internal envelope-error carrier; unwrapped by ``apply``'s try-block."""
+
+    def __init__(self, code: str, message: str, candidates=None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.candidates = candidates
+
+
+def _overlapping(i_span, j_span) -> bool:
+    return i_span[0] < j_span[1] and j_span[0] < i_span[1]
+
+
+def apply(root: str, corpus: str, intent: dict, digest: str, *, class_map=(),
+          corpus_roots=(), changelog=None, _mint_override=None) -> dict:
+    """Atomically apply one verified element-intent to its target document.
+
+    Re-resolves and re-verifies EVERYTHING from the source files (the index is
+    used only as a staleness GATE and refreshed afterwards); verifies *digest*
+    against a fresh recompute (:data:`docassist.intent.intent_digest`), refuses
+    re-application through the durable changelog record (ALREADY_APPLIED wins
+    over a now-stale base_version), checks op preconditions, detects overlapping
+    ops (INCONSISTENT naming both op indices), then performs TWO writes and
+    nothing more: ONE atomic replace of the ENTIRE target document (version
+    bumped per D-S3-4/A, metadata rebuilt in canonical field order) followed by
+    an atomic append of ONE changelog record (created when absent, D-S3-1/A).
+    An EXISTING index cache is rebuilt from the post-write scan (D-S3-7/A);
+    an absent cache is NEVER created. Any gate failure writes NOTHING anywhere
+    and leaves no temp files behind.
+
+    *changelog* names the exempt per-corpus document (default
+    ``<root>/CHANGELOGS/<corpus>.md``). *_mint_override* is the documented
+    TEST SEAM: a callable taking the full taken-id set (every live and alias id
+    of the scan) returning the id to mint, bypassing :func:`docassist.mint.mint_id`.
+    """
+    try:
+        return _apply_checked(root, corpus, intent, digest, class_map,
+                              corpus_roots, changelog, _mint_override)
+    except _GateError as exc:
+        candidates = exc.candidates if exc.candidates is not None else None
+        return _error_envelope(root, corpus, exc.code, exc.message, candidates)
+
+
+def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
+                   class_map, corpus_roots, changelog, _mint_override) -> dict:
+    # Gate 1+2: schema, then annotation review (BEFORE anything touches disk).
+    violations = validate_intent(intent)
+    if violations:
+        path, reason = violations[0]
+        raise _GateError(
+            "MALFORMED_INTENT",
+            f"Intent violates the element-intent schema at '{path}': {reason}",
+        )
+    for index, op in enumerate(intent["ops"]):
+        if op.get("op") in ("replace_annotation", "rename_label", "mint") \
+                and op.get("annotation_reviewed") is False:
+            raise _GateError(
+                "ANNOTATION_UNREVIEWED",
+                f"Op ops[{index}] of kind '{op['op']}' touches annotation/label "
+                "but annotation_reviewed is false; confirm the annotation "
+                "review before applying",
+            )
+
+    # Gate 3+4: corpus scope, then the index-cache gate (same helper reads use).
+    scan = scan_corpus(root, corpus)
+    if scan.out_of_corpus_error is not None:
+        raise _GateError("OUT_OF_CORPUS", scan.out_of_corpus_error)
+    stale = _check_freshness(root, corpus)
+    if stale is not None:
+        code = stale["error"]["code"]
+        raise _GateError(code, stale["error"]["message"])
+
+    mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
+    if mapping is None:
+        raise _GateError("CLASS_MAP_INVALID", foreign_or_error["message"])
+
+    # Gate 5: doc resolution — PARSE_ERROR first, then ID_UNRESOLVED.
+    doc_id = intent["doc_id"]
+    matches = [(rel, result) for rel, result in scan.documents
+               if result.document is not None and result.document.id == doc_id]
+    if not matches:
+        blocking = [f for rel, result in scan.documents for f in result.findings
+                    if f.code == "PARSE_ERROR"]
+        if blocking:
+            raise _GateError(
+                "PARSE_ERROR",
+                f"A file under root '{root}' carries a malformed metadata line "
+                f"({blocking[0].message}); identifier '{doc_id}' does not "
+                "resolve anywhere in the corpus and cannot be applied",
+            )
+        raise _GateError(
+            "ID_UNRESOLVED",
+            f"No document with identifier '{doc_id}' found under root '{root}' "
+            "(exact-id resolution only; never a best-match)",
+        )
+    if len(matches) > 1:
+        host = _pick_host_document(scan, matches, intent["ops"])
+        if host is None:
+            raise _GateError(
+                "AMBIGUOUS",
+                f"Identifier '{doc_id}' resolves to more than one document under "
+                f"root '{root}'; pick one candidate explicitly",
+                candidates=[rel for rel, _ in sorted(matches)],
+            )
+        rel_path, owning_result = host
+    else:
+        rel_path, owning_result = matches[0]
+    doc = owning_result.document
+    assert doc is not None
+
+    # Gate 5: ALREADY_APPLIED (D-S3-5/A) — the durable changelog record wins
+    # over everything below it, INCLUDING a now-stale base_version and any
+    # digest state: re-applying an already-applied intent never writes. The
+    # scan looks for `intent <intent_id>` on markdown record lines only.
+    cl_path = changelog if changelog is not None \
+        else os.path.join(root, "CHANGELOGS", f"{corpus}.md")
+    record_hits: list[str] = []
+    needle = f"intent {intent['intent_id']}"
+    if os.path.isfile(cl_path):
+        with open(cl_path, encoding="utf-8") as fh:
+            for line in fh:
+                if needle in line and line.lstrip().startswith("-"):
+                    record_hits.append(line.rstrip("\n"))
+    if record_hits:
+        raise _GateError(
+            "ALREADY_APPLIED",
+            f"Intent '{intent['intent_id']}' already appears in the changelog "
+            f"record '{record_hits[0]}'; the change was applied before and is "
+            "never re-applied",
+        )
+
+    # Gate 6+: per-op resolve / MULTI_DOC — in THIS order the tests pin it:
+    # resolve-family refusals (ID_UNRESOLVED / MULTI_DOC_UNSUPPORTED) fire with
+    # ANY digest value. The digest recompute (gate 7) then hashes the intent AS
+    # DELIVERED together with its DECLARED precondition hashes — NOT freshly
+    # recomputed source hashes — so a post-prepare TREE edit never flips the
+    # digest (it is caught by the op-level hash gate 9 as STALE_PRECONDITION
+    # instead, naming the changed element), while any INTENT-field mutation
+    # still answers INTENT_MISMATCH. Prepare verifies declared==actual before
+    # issuing its digest, so on an unedited tree both formulations agree.
+    op_targets: list[tuple[str, object]] = []  # (identifier, element)
+    elements: list[dict] = []
+    preconditions: list[dict] = []
+    for op in intent["ops"]:
+        target = op["target"]
+        identifier = target.get("element_id") or target.get("parent_id")
+        element, owner_rel = _resolve_target_in_scan(scan, identifier)
+        owning_doc_id = _owner_doc_id(scan, owner_rel)
+        if owning_doc_id not in (None, doc_id):
+            raise _GateError(
+                "MULTI_DOC_UNSUPPORTED",
+                f"Operation targets element '{identifier}' owned by document "
+                f"'{owning_doc_id}', but the intent declares document "
+                f"'{doc_id}': v1 supports exactly one document per intent",
+            )
+        elements.append(_element_entry(op, element))
+        # Report entries mirror prepare's shape: the RESOLVED identity is the
+        # key; the hash value is the intent's DECLARED one (identical to the
+        # actual hash whenever prepare verified it, which the digest gate
+        # above has just proven transitively).
+        if "element_id" in target:
+            preconditions.append(
+                {"element_id": element.id,
+                 "precondition_hash": op["precondition_hash"]})
+        else:
+            preconditions.append(
+                {"parent_id": element.id,
+                 "paragraph_ordinal": target["paragraph_ordinal"],
+                 "precondition_hash": op["precondition_hash"]})
+        op_targets.append((identifier, element))
+
+    # Gate 7: the digest — intent as delivered + its DECLARED precondition
+    # hashes, keyed by resolved identity exactly like prepare keys them;
+    # compared BEFORE any version/precondition refusal so a flipped intent
+    # always answers INTENT_MISMATCH naming both digests.
+    recomputed = [{"element_id": p["element_id"], "hash": p["precondition_hash"]}
+                  if "element_id" in p else
+                  {"parent_id": p["parent_id"], "hash": p["precondition_hash"]}
+                  for p in preconditions]
+    fresh_digest = intent_digest(intent, recomputed)
+    if fresh_digest != digest:
+        raise _GateError(
+            "INTENT_MISMATCH",
+            f"The provided intent digest '{digest}' does not match the freshly "
+            f"recomputed digest '{fresh_digest}' over the current source tree "
+            "and the intent as delivered; the corpus or the intent changed "
+            "since prepare ran",
+        )
+
+    # Gate 8: base_version — unconditional, exactly like prepare's step 4
+    # (the tests pin prepare refusing bv="99" on an unversioned document). It
+    # sits AFTER the digest gate so every intent-field mutation answers
+    # INTENT_MISMATCH; an already-applied intent whose document moved on
+    # answered ALREADY_APPLIED above — the durable record wins.
+    current_version = doc.version if doc.version not in (None, "") else "0"
+    if intent["base_version"] != current_version:
+        raise _GateError(
+            "STALE_PRECONDITION",
+            f"base_version '{intent['base_version']}' does not match the "
+            f"current document version '{current_version}'; the document "
+            "changed since the intent was authored",
+        )
+
+    # Gate 9: op-level precondition re-check against the live source tree.
+    for op, (_identifier, element) in zip(intent["ops"], op_targets):
+        actual = subtree_hash(element)
+        if actual != op["precondition_hash"]:
+            raise _GateError(
+                "STALE_PRECONDITION",
+                f"Precondition hash of '{_identifier}' does not match the "
+                f"source tree (expected '{op['precondition_hash']}', computed "
+                f"'{actual}'): it changed since the intent was authored",
+            )
+
+    # WRITE phase begins here; from now on every internal error must still
+    # leave zero partial state (the only window is between the two renames).
+    target_full = os.path.join(root, *rel_path.split("/"))
+    with open(target_full, encoding="utf-8") as fh:
+        original_text = fh.read()
+
+    rewriter = _DocRewriter(original_text, rel_path)
+    plan = _plan_edits(rewriter, scan, intent, op_targets, _mint_override)
+
+    # Overlap guard BEFORE any edit lands (oranges→apples ordering aside:
+    # spans compared over ORIGINAL line numbers; inserts excluded).
+    for i in range(len(plan.spans_by_op)):
+        for j in range(i + 1, len(plan.spans_by_op)):
+            si, sj = plan.spans_by_op[i], plan.spans_by_op[j]
+            if si is not None and sj is not None and _overlapping(si, sj):
+                raise _GateError(
+                    "INCONSISTENT",
+                    f"Operations ops[{i}] and ops[{j}] touch overlapping line "
+                    f"ranges ({si[0] + 1}-{si[1]} vs {sj[0] + 1}-{sj[1]}) of the "
+                    "target document; contradictory edits refuse to apply as "
+                    "one intent",
+                )
+
+    # Document metadata update (D-S3-4/A) on the SAME buffer, in canonical order.
+    meta_idx = _find_doc_metadata_index(rewriter.lines, rewriter.doc_start)
+    version_after = str(int(current_version) + 1)
+    new_fields: dict[str, str] = {}
+    if meta_idx is not None:
+        parsed_fields = _parse_metadata_fields(rewriter.lines[meta_idx])
+        if parsed_fields is None:
+            raise _GateError(  # pragma: no cover — unreachable post-PARSE_ERROR
+                "PARSE_ERROR",
+                f"{rel_path} line {meta_idx + 1}: the document metadata line is "
+                "malformed and cannot be safely rewritten",
+            )
+        new_fields.update(parsed_fields)
+    new_fields["version"] = version_after
+    new_fields["changelog"] = f"applied {intent['intent_id']}"
+    ordered = {n: new_fields[n] for n in _DOC_FIELD_ORDER if n in new_fields}
+    ordered.update({n: v for n, v in new_fields.items() if n not in ordered})
+    rendered = _build_metadata_line(ordered)
+    if meta_idx is not None:
+        rewriter.replace_range(meta_idx, meta_idx + 1, [rendered])
+    else:
+        # No metadata line under the H1 yet: insert blank + rendered line
+        # directly below it (canonical layout keeps the blank separator).
+        rewriter.insert_after_line(rewriter.doc_start, ["", rendered])
+
+    new_text = rewriter.serialize()
+    _atomic_write_bytes(target_full, new_text.encode("utf-8"))
+
+    # Changelog append (second atomic replace; the rename window to the above
+    # is the S3c INCONSISTENT window).
+    changed = len(new_text.encode("utf-8"))
+    elements_field = plan.elements_field
+    summary = plan.summary_text
+    record = _changelog_record(intent["intent_id"], fresh_digest, doc_id,
+                               current_version, version_after, elements_field,
+                               summary)
+    _append_changelog(cl_path, corpus, record)
+
+    # Cache refresh ONLY when it existed before (D-S3-7/A); rebuild from the
+    # post-write state using the same deterministic feed reindex uses.
+    from .index import build_index_data, collect_files, write_index
+    from .read import _iter_elements
+    from .tree import parse_document
+
+    cache_existed = os.path.isfile(_cache_file(root))
+    cache_status = "absent"
+    if cache_existed:
+        files = collect_files(root)
+        entries: list[tuple[str, dict]] = []
+        for rel, file_digest in (files or {}).items():
+            full = os.path.join(root, *rel.split("/"))
+            try:
+                with open(full, encoding="utf-8") as fh:
+                    text = fh.read()
+            except OSError:
+                entries.append((rel, {"content_hash": file_digest, "doc_id": None,
+                                      "ids": [], "replaces": []}))
+                continue
+            parsed = parse_document(text, path=rel)
+            if parsed.document is None:
+                entries.append((rel, {"content_hash": file_digest, "doc_id": None,
+                                      "ids": [], "replaces": []}))
+                continue
+            ids: list[str] = []
+            replaces: list[str] = []
+            for el in _iter_elements(parsed.document):
+                if el.id is not None:
+                    ids.append(el.id)
+                replaces.extend(el.replaces)
+            entries.append((rel, {"content_hash": file_digest,
+                                  "doc_id": parsed.document.id,
+                                  "ids": ids, "replaces": replaces}))
+        write_index(root, build_index_data(root, corpus, entries))
+        cache_status = "refreshed"
+
+    # Audit: post-apply parse + reference/duplicate findings of the TARGET doc.
+    post_scan = scan_corpus(root, corpus)
+    owning_post = next((result for rel, result in post_scan.documents
+                        if rel == rel_path), owning_result)
+    extra = _reference_findings_with_dupes_for_doc(
+        rel_path, owning_post, corpus, mapping, post_scan, foreign_or_error
+    )
+    findings = list(owning_post.findings) + extra
+    audit_entries = [_audit_entry(f) for f in findings]
+    unaddressed = sorted({f.code for f in findings if f.severity == "advisory"})
+
+    report = {
+        "report_id": mint_report_id(),
+        "corpus": corpus,
+        "doc_id": doc_id,
+        "doc_version_before": current_version,
+        "doc_version_after": version_after,
+        "elements": elements,
+        "summary_lines": [
+            _summary_line_applied(op, element)
+            for (_identifier, element), op in zip(op_targets, intent["ops"])
+        ][:SUMMARY_LINE_CAP],
+        "audit": {"findings": audit_entries, "unaddressed": unaddressed},
+        "preconditions": preconditions,
+        "intent_digest": fresh_digest,
+        "status": "applied",
+    }
+    return {
+        "ok": True,
+        "corpus": {"label": corpus, "root": root},
+        "index": {"status": "fresh"},
+        "report": report,
+        "audit": audit_entries,
+        "applied": {
+            "changed": changed,
+            "changelog": os.path.relpath(cl_path, root).replace(os.sep, "/"),
+            "cache": cache_status,
+        },
+    }
+
+
+def _cache_file(root: str) -> str:
+    """Canonical cache file path (kept local to avoid a module-level cycle)."""
+    from .index import cache_path
+
+    return cache_path(root)
+
+
+def _summary_line_applied(op: dict, element) -> str:
+    """Like :func:`_summary_line` but stated in the past tense for the report."""
+    kind = op["op"]
+    rationale = op.get("rationale") or ""
+    if kind == "mint":
+        return f"minted a new section ({op.get('label', '')}) — {rationale}".rstrip()
+    subject = f"'{element.label}'" if element is not None and element.label else (
+        f"'{op['target'].get('element_id')}'"
+    )
+    verb = {
+        "replace_body": "replaced the body of",
+        "replace_annotation": "replaced the annotation of",
+        "rename_label": "renamed",
+        "delete": "deleted",
+        "insert_after": "inserted after",
+    }[kind]
+    head = f"{verb} {subject}"
+    return f"{head} — {rationale}".rstrip(" ")
+
+
+class _EditPlan:
+    """Resolved per-op edit descriptors plus the changelog elements field."""
+
+    def __init__(self) -> None:
+        self.spans_by_op: list[tuple[int, int] | None] = []
+        self.elements_field: str = "none"
+        self.summary_text: str = ""
+
+
+def _plan_edits(rewriter: "_DocRewriter", scan, intent: dict,
+                op_targets: list, _mint_override) -> "_EditPlan":
+    """Turn every op into concrete line-buffer actions (overlap-checked).
+
+    Every element-targeted op lands as ONE buffered action on the rewriter's
+    original line indices; positional inserts (insert_after/mint) are exempt
+    from the overlap guard. Minted ids come from *_mint_override(taken)* when
+    given, else :func:`docassist.mint.mint_id` with the FULL taken set (every
+    live and alias id of the pre-apply scan); the minted id is appended to the
+    buffer after each use so a second mint never repeats it. The changelog
+    elements field lists the RESOLVED ids of every non-positional op in op
+    order — mints contribute ``none`` by contract ("comma-joined ids or
+    minted-none").
+    """
+    plan = _EditPlan()
+    field_tokens: list[str] = []
+    summaries: list[str] = []
+    for op, (_identifier, element) in zip(intent["ops"], op_targets):
+        kind = op["op"]
+        target = op["target"]
+        if kind in ("insert_after", "mint"):
+            parent_id = target["parent_id"]
+            ordinal = target["paragraph_ordinal"]
+            walk = walk_alias(scan.alias_map, scan.by_id, parent_id)
+            parent_element = walk.final[0] if walk.final is not None else None
+            if parent_element is None:  # pragma: no cover — resolved earlier
+                raise _GateError(
+                    "ID_UNRESOLVED",
+                    f"No element with identifier '{parent_id}' found under root",
+                )
+            taken = set(scan.by_id.keys()) | set(scan.alias_map.keys())
+            if _mint_override is not None:
+                new_id = _mint_override(taken)
+            else:
+                new_id = mint_id("element", taken)
+            taken.add(new_id)  # two mints in one intent must differ
+            heading_idx = rewriter.heading_line_of(parent_element.line)
+            span = rewriter.locate_by_line(heading_idx)
+            paras = _paragraph_ranges(rewriter.lines, span[0] + 1, span[1])
+            anchor_idx = _insert_anchor(rewriter.lines, span, paras, ordinal)
+            block = [f"## {op.get('label', '')}",
+                     f"<!-- @id: {new_id} | @annotation: "
+                     f"{op.get('annotation', '')} -->"]
+            body_paras = _split_paragraphs(op.get("body", ""))
+            if body_paras:
+                # Canonical block shape: heading, metadata line, blank, then
+                # paragraphs separated by blanks — NO trailing blank. The one
+                # blank separator that ORIGINALLY followed the anchor point is
+                # CONSUMED by the insertion (tests pin byte-exact windows where
+                # the inserted body abuts the following paragraph), so the
+                # surrounding layout keeps exactly one visual separation.
+                block.append("")
+                for i, para in enumerate(body_paras):
+                    if i:
+                        block.append("")
+                    block.extend(para)
+            rewriter.insert_after_line(anchor_idx, block,
+                                       consume_blank=True)
+            plan.spans_by_op.append(None)  # positional insert: overlap-exempt
+            field_tokens.append("none")
+            summaries.append(_one_line_summary(op, new_id))
+            continue
+
+        # Element-targeted kinds: locate the heading line through the tree.
+        h_idx = (element.line or 1) - 1
+        span = rewriter.locate_by_line(h_idx)
+        meta_idx = _element_meta_index(rewriter.lines, h_idx)
+        plan.spans_by_op.append(span)
+        resolved_token = (element.id if element is not None else None) or "none"
+
+        if kind == "replace_body":
+            body_start, body_end = _body_block_bounds(rewriter.lines, h_idx,
+                                                      meta_idx, span[1])
+            flat: list[str] = []
+            for para in _split_paragraphs(op.get("body", "")):
+                flat.extend(para)
+                flat.append("")
+            # The canonical block ends WITH a trailing blank line: exactly one
+            # separator always sits between the new body and the next heading
+            # (or end of file), mirroring every untouched element's shape.
+            rewriter.replace_range(body_start, body_end, flat)
+            field_tokens.append(resolved_token)
+        elif kind == "replace_annotation":
+            if meta_idx is None:  # pragma: no cover — fixture trees carry one
+                raise _GateError(
+                    "INCONSISTENT",
+                    "Element metadata line missing; annotation replacement needs "
+                    "an existing metadata line",
+                )
+            fields = _parse_metadata_fields(rewriter.lines[meta_idx])
+            if fields is None:  # pragma: no cover — unreachable post-PARSE_ERROR
+                raise _GateError(
+                    "PARSE_ERROR",
+                    f"{rewriter.rel_path} line {meta_idx + 1}: element metadata "
+                    "line is malformed and cannot be safely rewritten",
+                )
+            fields["annotation"] = op["annotation"]
+            ordered = {n: fields[n] for n in _DOC_FIELD_ORDER if n in fields}
+            ordered.update({n: v for n, v in fields.items() if n not in ordered})
+            rewriter.replace_range(meta_idx, meta_idx + 1,
+                                   [_build_metadata_line(ordered)])
+            field_tokens.append(resolved_token)
+        elif kind == "rename_label":
+            level = len(_HEADING_LINE_RE.match(rewriter.lines[h_idx]).group(1))
+            rewriter.replace_range(h_idx, h_idx + 1,
+                                   ["#" * level + " " + op["label"]])
+            field_tokens.append(resolved_token)
+        elif kind == "delete":
+            start, end = span
+            rewriter.remove_range(start, end)
+            field_tokens.append(resolved_token)
+
+        summaries.append(_one_line_summary(op, resolved_token))
+
+    plan.elements_field = ",".join(field_tokens) if field_tokens else "none"
+    plan.summary_text = "; ".join(summaries) if summaries else "applied"
+    return plan
+
+
+def _split_paragraphs(body: str) -> list[list[str]]:
+    """Split op body text into paragraph line-lists on blank lines."""
+    paragraphs: list[list[str]] = []
+    chunk: list[str] = []
+    for line in (body or "").split("\n"):
+        stripped = line.rstrip()
+        if not stripped.strip():
+            if chunk:
+                paragraphs.append(chunk)
+                chunk = []
+            continue
+        chunk.append(stripped)
+    if chunk:
+        paragraphs.append(chunk)
+    return paragraphs
+
+
+def _element_meta_index(lines: list[str], heading_idx: int) -> int | None:
+    """Index of the element's metadata line below *heading_idx*, else None."""
+    from .metadata import is_metadata_candidate
+
+    nxt = heading_idx + 1
+    if nxt < len(lines) and is_metadata_candidate(lines[nxt]):
+        return nxt
+    return None
+
+
+def _body_block_bounds(lines: list[str], heading_idx: int,
+                       meta_idx: int | None, span_end: int) -> tuple[int, int]:
+    """Half-open ``[start, end)`` bounds of the body block below a heading.
+
+    Starts right after the metadata line (or heading when absent) and ends at
+    the span end trimmed of trailing blank lines (they are regenerated).
+    """
+    start = (meta_idx + 1) if meta_idx is not None else heading_idx + 1
+    end = span_end
+    while end > start and not lines[end - 1].strip():
+        end -= 1
+    return start, end
+
+
+def _insert_anchor(lines: list[str], span: tuple[int, int],
+                   paras: list[tuple[int, int]], ordinal: int) -> int:
+    """Line index AFTER which the inserted block lands for *ordinal*.
+
+    Ordinal 0 = directly after the parent's metadata line (or heading);
+    ordinal k = after paragraph k; beyond the last paragraph = after the
+    parent's last content line. The anchor is ALWAYS a non-blank structural
+    line (paragraph text or structure): the canonical layout puts ONE blank
+    separator INSIDE the inserted block's trailing edge instead of relying on
+    an existing gap, so insertions are byte-exact regardless of how many
+    blanks surrounded the anchor originally.
+    """
+    heading_idx = span[0]
+    meta_idx = _element_meta_index(lines, heading_idx)
+    if ordinal == 0:
+        return meta_idx if meta_idx is not None else heading_idx
+    if ordinal < len(paras):
+        return paras[ordinal][1] - 1
+    # Past-the-end ordinal: after the parent's last non-blank line within its
+    # span (never past the next heading).
+    end = span[1]
+    while end - 1 > heading_idx and not lines[end - 1].strip():
+        end -= 1
+    return end - 1
 
 
 def _resolve_within(by_id: dict, alias_map: dict, identifier: str):
@@ -390,4 +1302,4 @@ def _owner_doc_id(scan, rel_path: str) -> str | None:
     return None
 
 
-__all__ = ["SUMMARY_LINE_CAP", "prepare"]
+__all__ = ["SUMMARY_LINE_CAP", "apply", "prepare"]

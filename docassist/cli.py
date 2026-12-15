@@ -159,6 +159,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_s1c_flags(prepare_p)
 
+    apply_p = sub.add_parser(
+        "apply",
+        help="Apply a verified element-intent: one atomic write + changelog record.",
+    )
+    apply_p.add_argument("--root", required=True, help="Corpus root directory.")
+    apply_p.add_argument("--corpus", required=True, help="Corpus label.")
+    apply_p.add_argument(
+        "--intent", required=True, metavar="PATH",
+        help="Path to the element-intent JSON file.",
+    )
+    apply_p.add_argument(
+        "--digest", required=True, metavar="HEX",
+        help=(
+            "The 64-hex intent digest produced by 'docassist prepare'; apply "
+            "recomputes it from source and refuses INTENT_MISMATCH on any "
+            "difference."
+        ),
+    )
+    apply_p.add_argument(
+        "--changelog", default=None, metavar="PATH",
+        help=(
+            "Exempt per-corpus changelog document (D-S3-1/A); defaults to "
+            "<root>/CHANGELOGS/<corpus>.md — created on first record."
+        ),
+    )
+    _add_s1c_flags(apply_p)
+
     return parser
 
 
@@ -217,27 +244,61 @@ def _prepare_envelope(args: argparse.Namespace) -> dict:
     from .read import _error_envelope
     from .write import prepare
 
-    try:
-        with open(args.intent, encoding="utf-8") as fh:
-            payload = json.load(fh)
-    except (OSError, ValueError):
-        return _error_envelope(
-            args.root, args.corpus, "MALFORMED_INTENT",
-            f"The intent file '{args.intent}' could not be read or parsed as "
-            "JSON; deliver the element-intent as a JSON object file",
-        )
-    if not isinstance(payload, dict):
-        return _error_envelope(
-            args.root, args.corpus, "MALFORMED_INTENT",
-            f"The intent file '{args.intent}' must contain a JSON object, got "
-            f"{type(payload).__name__}",
-        )
+    payload = _load_intent_file(args)
+    if isinstance(payload, dict) and payload.get("__cli_error__"):
+        return payload["__cli_error__"]
 
     changelog = args.changelog if args.changelog is not None \
         else os.path.join(args.root, "CHANGELOGS", f"{args.corpus}.md")
     return prepare(args.root, args.corpus, payload,
                    class_map=args.class_map or (), corpus_roots=args.corpus_root or (),
                    changelog=changelog)
+
+
+def _load_intent_file(args: argparse.Namespace):
+    """Parsed JSON object of *args.intent*, or a MALFORMED_INTENT envelope.
+
+    Shared by ``prepare`` and ``apply``: a missing/unreadable/non-JSON/
+    non-object intent FILE is an intent-level defect (exit 1 envelope), never
+    an argparse usage error (missing/bogus FLAGS stay exit 2 upstream).
+    """
+    from .read import _error_envelope
+
+    try:
+        with open(args.intent, encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except (OSError, ValueError):
+        return {"__cli_error__": _error_envelope(
+            args.root, args.corpus, "MALFORMED_INTENT",
+            f"The intent file '{args.intent}' could not be read or parsed as "
+            "JSON; deliver the element-intent as a JSON object file")}
+    if not isinstance(payload, dict):
+        return {"__cli_error__": _error_envelope(
+            args.root, args.corpus, "MALFORMED_INTENT",
+            f"The intent file '{args.intent}' must contain a JSON object, got "
+            f"{type(payload).__name__}")}
+    return payload
+
+
+def _apply_envelope(args: argparse.Namespace) -> dict:
+    """Load the intent file and delegate to :func:`docassist.write.apply`.
+
+    Same CLI contract as prepare for intent-file defects (MALFORMED_INTENT
+    envelope, exit 1); the digest arrives as a required flag (argparse guards
+    its presence, exit 2 otherwise). Exit codes ride the shared main() rule:
+    ok envelope -> 0, any error envelope -> 1.
+    """
+    from .write import apply
+
+    payload = _load_intent_file(args)
+    if isinstance(payload, dict) and payload.get("__cli_error__"):
+        return payload["__cli_error__"]
+
+    changelog = args.changelog if args.changelog is not None \
+        else os.path.join(args.root, "CHANGELOGS", f"{args.corpus}.md")
+    return apply(args.root, args.corpus, payload, args.digest,
+                 class_map=args.class_map or (), corpus_roots=args.corpus_root or (),
+                 changelog=changelog)
 
 
 def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
@@ -251,6 +312,8 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
         return _mint_envelope(args)
     if args.command == "prepare":
         return _prepare_envelope(args)
+    if args.command == "apply":
+        return _apply_envelope(args)
 
     # Defaults only when zero --class-map flags were passed; never merged.
     class_map = args.class_map if args.class_map else DEFAULT_CLASS_MAP

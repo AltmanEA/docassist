@@ -31,8 +31,9 @@
     Reconciled under S1b invariant: resolve stops at first live successor; multi-hop walk tested on `walk_alias` seam only
   - [x] S3a: element-intent schema + read-only `prepare` (change report + intent digest) — 308 tests green; `docassist/intent.py`, `docassist/write.py`; run `sessions/sess-build-s3/impl-run-2026-12-14T22-30-1/`
     Operator decisions (2026-12-14): D-S3-1=A (changelog = exempt per-corpus document, default `<root>/CHANGELOGS/<corpus>.md`, `--changelog` flag), D-S3-2=A (intent via `--intent <path>` JSON file), D-S3-3=A (precondition_hash = canonical hash of the whole element subtree), D-S3-4=A (`@version` integer counter +1 per apply; absent = 0), D-S3-5=A (ALREADY_APPLIED via intent_id in changelog — S3b), D-S3-6=A (UNCOMMITTED_DRIFT via targeted git status in write path — S3b/S3c); extra codes approved: MALFORMED_INTENT, ANNOTATION_UNREVIEWED
-  - [ ] S3b: `apply` — staging+atomic rename, @version bump, changelog document, ALREADY_APPLIED, reindex-after
-  - [ ] S3c: integrity — INCONSISTENT after mid-apply crash, UNCOMMITTED_DRIFT, full negative-path battery, smoke on real corpus
+  - [x] S3b: `apply` — single-document atomic write (staging+fsync+one os.replace), version counter, changelog document, ALREADY_APPLIED, cache-refresh-only-if-exists — 353 tests green; run `sessions/sess-build-s3/impl-run-2026-12-15T08-20-1/`
+    Operator decision (2026-12-15): D-S3-7=A (apply refreshes the index cache only if it already exists; never creates it — consistent with D-S3-5/A on-demand cache)
+  - [ ] S3c: integrity — INCONSISTENT after mid-apply crash (version vs changelog head), UNCOMMITTED_DRIFT (targeted git status), full negative-path battery incl. crash-between-renames, smoke on real corpus
   - [ ] S4: Council/Worker call contract, approval digest, transport commit, cross-corpus move, split/merge
 
 ## Archived

@@ -17,13 +17,15 @@ Public API:
 - :func:`prepare` — validate an element-intent against a corpus root and
   return the read-only change report + intent digest (slice S3a; writes
   NOTHING anywhere);
+- :func:`apply` — apply a digest-verified element-intent as ONE atomic write
+  to the target document plus its changelog record (slice S3b);
 - :func:`is_valid_id` — D1-A identifier format check.
 """
 
 from .metadata import is_valid_id
 from .read import list_documents, open_element, outline, reindex, resolve
 from .tree import Element, Finding, ParseResult, parse_document
-from .write import prepare
+from .write import apply, prepare
 
 __version__ = "0.1.0"
 
@@ -32,6 +34,7 @@ __all__ = [
     "Element",
     "Finding",
     "ParseResult",
+    "apply",
     "is_valid_id",
     "list_documents",
     "open_element",
