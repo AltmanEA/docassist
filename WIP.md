@@ -14,6 +14,7 @@
 ## Implementation: Documentation Assistant
 
 - [x] Distribution packaging + host install guide (operator task 2026-12-15): `pyproject.toml` (zero-deps wheel, console script, dynamic version), CLI `--version`, `docassist/INSTALL.md` (wheel install, runtime files, `.gitignore`, class map, transport, framework-audit boundary)
+- [x] Audit boundary expanded (operator task 2026-12-15, p.9): INSTALL.md "Relationship to the framework audit tools" now carries the two-layer table (content/structure vs form/regime), the full docassist finding-code map by source module (DANGLING/CROSS_CORPUS_REFERENCE, DUPLICATE_ID, DUPLICATE_ALIAS, MALFORMED_MARKER/TERM_WITHOUT_ENTRY/TERM_DEPRECATED), and verified non-overlap claims (check_all has 0 `.docassist` refs; docassist never reads the manifest; its only git use is the UNCOMMITTED_DRIFT probe)
 - [x] Worker wrapper + corpus migration plan (operator task 2026-12-15): `docassist/skills/docassist-worker/SKILL.md` (drives read → prepare → approve → apply → transport commit, intent schema, public precondition-hash recipe, refusal table) + `docassist/MIGRATION.md` (phases 0-5: scope, structural fit, mint outside live tree, audit/repair, polygon validation, atomic cutover with rollback); package-data ships all docs in the wheel
 - [x] Annul the first implementation-design session (`sessions/sess-impl-design/ANNULLED.md`)
 - [x] Prepare the launch prompt for the principles consilium (`sessions/sess-impl-principles/launch-prompt.md`)

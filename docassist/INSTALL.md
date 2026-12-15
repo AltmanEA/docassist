@@ -122,9 +122,40 @@ host project gets with this package. The Council framework tools under
 **framework documentation rules** (manifest, Spec+Guide tree, language
 policy) and are host-owned implementation files of THIS repository, not a
 docassist dependency. A host adopting the framework corpus separately may
-vendor `.council/tools/` the same isolated-install way; the two audit layers
-do not overlap in scope: `check_all.py` never reads `.docassist/` state and
-`docassist` never reads the manifest.
+vendor `.council/tools/` the same isolated-install way.
+
+The two audit layers do **not** overlap in object, trigger, or source.
+`check_all.py` never reads `.docassist/` state or any element metadata
+line; `docassist` never reads `docs-manifest.yaml` or any frontmatter
+field — its only git use is the advisory `UNCOMMITTED_DRIFT` porcelain
+probe in the write path.
+
+| Layer | Tool | Audits | Emits |
+|---|---|---|---|
+| content/structure | `docassist` audit reads (`outline`/`list`/`open`/`resolve`/`terms`) | governed-corpus content: identifier references, alias integrity, `<dfn>` term usage against the glossary | advisory findings on stdout (`audit` array) |
+| form/regime | `.council/tools/check_all.py` | the framework documentation rules: manifest parity, Spec+Guide tree, frontmatter schema, naming, changelog-path, language policy, backlog schema, tool inventory | `rule=<id> severity=<low\|medium\|high> file=<path>` lines, exit 0/1/2 |
+
+`docassist` audit finding codes, by source module:
+
+- `DANGLING_REFERENCE`, `CROSS_CORPUS_REFERENCE` — body-token reference
+  scan (`references.py`, decision D-S1c-1);
+- `DUPLICATE_ID` — one document's parsed tree (`tree.py`);
+- `DUPLICATE_ALIAS` — retired-id claimants (`read.py`, D-S2-4/A);
+- `MALFORMED_MARKER`, `TERM_WITHOUT_ENTRY`, `TERM_DEPRECATED` — `<dfn>`
+  term-usage scan (`terms.py`, D-T-1).
+
+These are advisory, printed inside the read envelope, and never block (exit
+stays 0 unless a read itself is refused). They check *meaning-bearing
+structure* — does this ID resolve, does this term have a glossary entry, is
+this alias retired cleanly. `check_all.py` checks *document regime* — is
+this file in the manifest, does its frontmatter match the schema, is the
+language policy respected, is a changelog path present — none of which
+requires an `@id` line, and none of which `docassist` inspects.
+
+A host that runs both audits runs them **independently**: `docassist` audits
+are part of the Worker's read step and surface at approval time; the
+framework audit (if the host also adopts the Council rules corpus) is the
+host's own pre-commit advisory. Neither consumes the other's output.
 
 ## Upgrade and rollback
 
