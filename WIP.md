@@ -20,7 +20,7 @@
 - [x] Transfer adopted principles into `docs/spec/project-concept/index.md` via Documentation Worker (0.4.0, commit `c0c72d1`)
 - [x] Implementation design consilium: run `sess-impl-design-2` (consensus in `sessions/sess-impl-design-2/consensus-doc.md`)
 - [x] Operator decisions D1–D3 recorded: D1-A (opaque `D-`/`E-` Base32 IDs), D2-A (inline HTML-comment metadata line), D3-A (single-document atomic apply in v1)
-- [ ] First version build (slices S1–S4 defined by the implementation design)
+- [x] First version build (slices S1–S4 defined by the implementation design) — complete 2026-12-15, 445 tests green; end-to-end S4 acceptance smoke passed (outline → prepare/apply → move with history port → apply → split → merge)
   - [x] S1a: tree parser + metadata line + `outline` envelope + CLI (63 tests green; `docassist/`, run `sessions/sess-build-s1/impl-run-2026-12-14T11-25-00-1/`)
   - [x] S1b: `list`, `open`, `resolve` — 104 tests green; alias resolution is one hop by construction (a `@replaces` edge lives on a live successor); run `sessions/sess-build-s1b/impl-run-2026-12-14T12-53-00-1/`
   - [x] S1c: read-only audit — dangling reference, cross-corpus reference, scope-class map (159 tests green; `docassist/classify.py`, `docassist/references.py`; run `sessions/sess-build-s1c/impl-run-2026-12-14T15-30-00-1/`)
