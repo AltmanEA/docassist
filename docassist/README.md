@@ -115,15 +115,26 @@ that root already had an index cache before the move (absent caches are never
 created). The caller commits each side in its own repository; docassist itself
 never commits (D-S4-3/A).
 
-The write order is W1 destination document → W2 target changelog record →
-W3 source removal → W4 source changelog record, each individually atomic. An
+The write order is W1 destination document → W1.5 history port → W2 target
+changelog record → W3 source removal → W4 source changelog record, each
+individually atomic. An
 identical re-run after any mid-sequence crash CONVERGES instead of colliding:
 both records skip when the changelog already carries this move's digest marker,
+the history port never duplicates a line the target already holds,
 and the source removal is a no-op when the file is gone. A destination file
 byte-identical to the moving document is treated as that crash state and
 overwritten through the converge rule; MOVE_COLLISION fires only for a
 DIFFERENT live document holding the same ID or a NON-IDENTICAL occupant at the
 destination path — refusals always write nothing anywhere.
+
+History port (D-S4-5/A, 2026-12-15): a document whose metadata carries
+`@changelog: applied <intent>` keeps its applied record — and every earlier
+changelog record naming the doc — in the SOURCE changelog, so a plain file move
+would strand them there and the destination's INCONSISTENT integrity gate would
+refuse every read. Before appending its own move-in record, move COPIES every
+such record line into the target changelog in source chronology (append-only;
+the source changelog is never modified). The caller commits the ported lines on
+the destination side as part of the same atomic commit.
 
 ## Split & merge manifest: changed_paths for topology operations (slice S4c)
 

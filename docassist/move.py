@@ -38,6 +38,10 @@ Gate order (target-task §Gate order; every refusal writes NOTHING anywhere):
 
 Writes W1..W4 (each individually atomic through the existing helpers):
 W1 destination document (``_atomic_write_bytes``, byte-identical payload);
+W1.5 history port (D-S4-5/A): every changelog record naming this doc — the
+applied record behind an ``@changelog: applied`` stamp and earlier move
+records — copied from the source changelog into the target changelog,
+append-only and never duplicated (the source changelog is never modified);
 W2 move-in record appended to the TARGET changelog (``_append_changelog``);
 W3 source file removed (``os.remove``, no-op when already absent);
 W4 move-out record appended to the SOURCE changelog.
@@ -152,6 +156,40 @@ def _changelog_has_move_record(path: str, doc_id: str, digest: str) -> bool:
         return False
     marker = f"- move {doc_id} digest {digest}"
     return any(line.startswith(marker) for line in text.splitlines())
+
+
+def _port_doc_history(cl_src: str, cl_dst: str, doc_id: str,
+                      to_corpus: str) -> None:
+    """Copy every changelog record naming *doc_id* from source to target (W1.5).
+
+    D-S4-5/A (2026-12-15): a stamped document (``@changelog: applied <intent>``)
+    keeps its applied record — and every earlier record naming the doc — in the
+    SOURCE changelog. A plain file move would strand them there and the
+    destination's S3c integrity gate would then refuse every read of the doc
+    with INCONSISTENT. Each record line is appended to the target changelog in
+    source chronology; lines the target already carries are never duplicated
+    (idempotent re-runs and repeated moves stay byte-stable). The source
+    changelog is NEVER modified: history is ported by copy, not by cut.
+    """
+    try:
+        with open(cl_src, encoding="utf-8") as fh:
+            src_lines = fh.read().splitlines()
+    except OSError:
+        return  # no source history to port
+    records = [line for line in src_lines
+               if (line.startswith("- intent ") and f" doc {doc_id} " in line)
+               or line.startswith(f"- move {doc_id} ")]
+    if not records:
+        return
+    try:
+        with open(cl_dst, encoding="utf-8") as fh:
+            existing = set(fh.read().splitlines())
+    except OSError:
+        existing = set()
+    for record in records:
+        if record not in existing:
+            _append_changelog(cl_dst, to_corpus, record)
+            existing.add(record)
 
 
 def _refresh_existing_cache(root: str, corpus: str) -> None:
@@ -335,6 +373,16 @@ def _move_checked(root, corpus, doc_id, to_root, to_corpus,
     # W1: destination document, byte-identical payload, atomically.
     os.makedirs(os.path.dirname(dest_abs), exist_ok=True)
     _atomic_write_bytes(dest_abs, src_bytes)
+
+    # W1.5 (D-S4-5/A): port this document's changelog HISTORY to the target
+    # changelog BEFORE the move-in record. A document whose metadata carries
+    # '@changelog: applied <intent>' keeps its applied record (and every
+    # earlier record naming the doc) in the SOURCE changelog; a plain file
+    # move would strand them there and the destination's S3c integrity gate
+    # would refuse every read with INCONSISTENT. Every line naming this doc
+    # (intent records and earlier move records) is copied over, preserving
+    # chronology; lines already present at the target are never duplicated.
+    _port_doc_history(cl_src, cl_dst, doc_id, to_corpus)
 
     # W2: move-in record to the TARGET changelog (skip-when-recorded).
     if not _changelog_has_move_record(cl_dst, doc_id, digest):

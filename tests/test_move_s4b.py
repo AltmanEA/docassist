@@ -403,6 +403,70 @@ class TestMoveCrashRecovery(MoveFixture):
                                                MOVED_DOC_ID)), 1)
 
 
+class TestMoveAppliedHistoryPorted(MoveFixture):
+    """D-S4-5/A (2026-12-15): a document stamped '@changelog: applied <intent>'
+    carries its applied record(s) in the SOURCE corpus changelog. A plain file
+    move would strand them there and the destination's S3c integrity gate
+    would refuse every read with INCONSISTENT. Move therefore COPIES every
+    changelog record naming this doc (intent records and earlier move records)
+    into the destination changelog BEFORE appending its own move-in record;
+    the source changelog keeps its history untouched, and re-runs never
+    duplicate a line that is already present."""
+
+    APPLIED_INTENT = "I-PORT-1"
+
+    def setUp(self):
+        super().setUp()
+        # Re-stamp the moving doc as versioned with an applied intent, exactly
+        # the shape apply leaves behind (S3b/S3c contract).
+        stamped = MOVED_DOC.replace(
+            f"<!-- @id: {MOVED_DOC_ID} | @annotation: moves between corpora -->",
+            f"<!-- @id: {MOVED_DOC_ID} | @annotation: moves between corpora"
+            f" | @version: 1 | @changelog: applied {self.APPLIED_INTENT} -->",
+        )
+        assert stamped != MOVED_DOC, "fixture stamp did not apply"
+        write(self.src_doc_path(), stamped)
+        self.applied_record = (
+            f"- intent {self.APPLIED_INTENT} digest 0123456789abcdef "
+            f"doc {MOVED_DOC_ID} v0->v1 elements {MOVED_L1_ID}: ported history"
+        )
+        write(self.src_changelog_path(),
+              f"# {SRC_CORPUS} changelog\n\n{self.applied_record}\n")
+
+    def test_applied_record_ports_and_destination_reads_clean(self):
+        env = self.call_move()
+        self.assertTrue(env["ok"], env)
+
+        dst_cl = read(self.dst_changelog_path())
+        # The applied record lives at the destination now ...
+        self.assertIn(self.applied_record, dst_cl)
+        # ... BEFORE the move record (chronological append order preserved).
+        self.assertLess(dst_cl.index(self.applied_record),
+                        dst_cl.index(f"- move {MOVED_DOC_ID} "))
+        # The source changelog keeps its full history untouched.
+        self.assertIn(self.applied_record, read(self.src_changelog_path()))
+        # Reads in the destination are CLEAN: no INCONSISTENT (the S3c gate
+        # matches the stamp against the destination changelog head).
+        from docassist.read import open_element
+
+        body = open_element(self.dst_root, DST_CORPUS, MOVED_DOC_ID)
+        self.assertTrue(body["ok"], body)
+
+    def test_rerun_does_not_duplicate_ported_records(self):
+        env = self.call_move()
+        self.assertTrue(env["ok"], env)
+        dst_before = read(self.dst_changelog_path())
+
+        # Forge the crashed re-run: source copy restored, target copy intact.
+        write(self.src_doc_path(), read(self.dst_doc_path()))
+        env2 = self.call_move()
+        self.assertTrue(env2["ok"], env2)
+        dst_after = read(self.dst_changelog_path())
+        self.assertEqual(dst_after, dst_before,
+                         "re-run must not duplicate ported or move records")
+        self.assertEqual(dst_after.count(self.applied_record), 1)
+
+
 class TestMoveCachesNeverCreated(MoveFixture):
     def test_absent_caches_are_not_created_by_a_successful_move(self):
         self.assertFalse(os.path.exists(os.path.join(self.src_root, ".docassist")))
