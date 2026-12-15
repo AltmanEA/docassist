@@ -141,3 +141,53 @@ the destination side as part of the same atomic commit.
 `split_document(root, corpus, doc_id, plan_path=..., changelog=...)` splits ONE old document into N>=2 new files within a single root. Its success envelope's `changed_paths` is a plain LIST (not an object like move): `[old_rel, *new_rels, <changelog rel>]`, with `.docassist/index.json` appended last ONLY if the index cache existed BEFORE split ran (absent caches are never created). Re-running the identical split after a crash converges via the changelog marker—the second invocation sees the record exists and returns byte-stable results without rewriting documents. The caller commits exactly those paths as one atomic commit per side (root-relative POSIX paths).
 
 `merge_documents(root, corpus, into_id, from_ids=[...], changelog=...)` absorbs N>=2 documents INTO one survivor. Survivor metadata gains absorbed ids in @replaces (deduped), bumps @version by +1 (absent counts '0'), and appends every L1 section from all absorbed files BYTE-EXACTLY IN FROM_IDS ORDER. Absorbed files are removed. Success envelope `changed_paths` includes the survivor rel, each absorbed file's rel (pre-deletion location), and changelog rel—cache appended similarly. Crash-convergence: if sections are already present AND absorbed files are gone, a "record lost" half-state re-run APPENDS ONLY THE RECORD LINE without touching survivor bytes or version again. Both split and merge refuse with MALFORMED_PLAN for duplicate flags, out-of-corpus gates, and other violations that must write NOTHING anywhere.
+
+## Term-usage scan: the `terms` subcommand and term audit codes (slice S1d)
+
+Slice S1d scans governed/glossary bodies for `<dfn>` term usage against a
+glossary-derived vocabulary. A glossary **entry** is an L1 element of a
+`glossary`-class document; its canonical form is its label. The FIRST body
+block of an entry may carry convention lines — `Synonyms: a, b, c`
+(comma-separated, trimmed, empty tokens ignored) and `Status: deprecated |
+canonical | synonym` (value case-insensitive; only `deprecated` carries
+meaning, an unrecognized value stays plain body text). Recognized convention
+lines are stripped from the scanned body. Two entries claiming the same form:
+FIRST wins in deterministic order (document rel path ascending, then entry
+ordinal); collisions never produce findings. Foreign corpus roots never feed
+the vocabulary.
+
+A **mark** is exactly `<dfn>X</dfn>` on ONE source line inside an element body
+block: no attributes, no nested markup inside X, X non-empty after strip.
+Fenced code blocks (``` fences at either edge of a line), whole table lines
+(first non-space char `|`) and inline backtick spans are excluded; multiple
+marks per line are allowed. Non-mark inline HTML (`<b>`, `<br>`, …) is never
+flagged. Three advisory audit codes exist (the five fixed audit keys always):
+
+- `MALFORMED_MARKER` — malformed mark shapes (attribute-bearing opening tag,
+  nested markup, empty content, stray `</dfn>` with no opening on the line,
+  unterminated `<dfn>`); dedup by `(element_id, line, code, message)`;
+- `TERM_WITHOUT_ENTRY` — mark text matching NO vocabulary form
+  (case-folded exact); dedup by `(element_id, code, folded text)`;
+- `TERM_DEPRECATED` — mark text resolving to a deprecated entry via its
+  canonical form OR a synonym; the message names the mark text, the entry's
+  canonical form and its entry id; same dedup as above.
+
+Term findings ride the `audit` arrays of `list`, `open`, `outline` and
+`resolve` success envelopes, appended AFTER the document's own parse findings
+and its reference/duplicate-alias findings (D-T-8=A), deterministically sorted
+by `(line, element_id, code, message)`. All error envelopes keep `audit: []`;
+gate precedence is unchanged (CLASS_MAP_INVALID → OUT_OF_CORPUS →
+INCONSISTENT → INDEX_STALE).
+
+`docassist terms --root R --corpus L [--class-map ...] [--corpus-root ...]`
+answers the standard envelope plus a derived coverage payload (a metric,
+never findings — `audit` stays `[]` on success): `terms`, ordered by document
+rel path ascending then entry ordinal, each entry carrying exactly
+`{id, label, status, synonyms, marked, unmarked_occurrences}` where `marked`
+lists deduped backlinks `{element_id, path}` (one per marking element) and
+`unmarked_occurrences` counts case-insensitive WHOLE-WORD occurrences of the
+CANONICAL form only (word boundary: neighbours neither alphanumeric nor `-`),
+excluding occurrences inside valid marks, code spans, fenced blocks and table
+lines; and `summary {entries, marked_entries, total_marked, total_unmarked}`.
+Gates behave exactly like `list`: CLASS_MAP_INVALID before any scan,
+OUT_OF_CORPUS for a missing root, exit codes 0/1/2 per the shared rule.

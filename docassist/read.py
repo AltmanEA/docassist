@@ -47,6 +47,18 @@ Slice S2 additions (decisions D-S2-2/A + D-S2-5/A + D-S2-4/A):
   ``index = {"status": "rebuilt", "documents": N}`` (the additional ``documents``
   key is allowed); it never itself answers ``INDEX_STALE``.
 
+Slice S1d additions (decisions D-T-1=B′ … D-T-10=A, see :mod:`docassist.terms`):
+
+- advisory term findings ``MALFORMED_MARKER`` / ``TERM_WITHOUT_ENTRY`` /
+  ``TERM_DEPRECATED`` are appended to the owning document's audit entries —
+  AFTER its parse findings and its reference/duplicate-alias findings
+  (D-T-8=A) — on the success envelopes of ``outline``, ``list``, ``open`` and
+  ``resolve``; error envelopes keep ``audit=[]`` and gate precedence is
+  unchanged;
+- public :func:`terms_report` backs the ``terms`` subcommand: gates identical
+  to ``list_documents``, plus the derived coverage payload ``terms`` +
+  ``summary`` (a metric; its ``audit`` stays ``[]``).
+
 The shared corpus scan (:func:`scan_corpus`) parses every document the same way
 for all four operations.
 """
@@ -62,6 +74,7 @@ from .classify import ClassMapError, classify_path, parse_class_map
 from .index import build_index_data, check_cache, collect_files, write_index
 from .metadata import ID_RE
 from .references import SCANNED_CLASSES, find_reference_findings
+from .terms import build_vocabulary, collect_term_stats, find_term_findings
 from .tree import Element, Finding, ParseResult, parse_document
 
 
@@ -318,6 +331,18 @@ def _reference_findings_with_dupes_for_doc(
         _reference_findings_for_doc(rel_path, result, source_label, mapping, scan, foreign)
         + _duplicate_alias_findings_for_doc(rel_path, result, mapping, scan)
     )
+
+
+def _term_findings_for_scan(
+    rel_path: str,
+    result: ParseResult,
+    mapping: dict[str, str],
+    vocabulary: dict,
+) -> list[Finding]:
+    """S1d term findings of one document (D-T-8=A): appended AFTER the
+    document's own parse findings and its S1c reference/duplicate-alias
+    findings. ``[]`` for non-governed/glossary classes."""
+    return find_term_findings(result, rel_path, mapping, vocabulary)
 
 
 def reindex(root: str, corpus: str) -> dict:
@@ -683,6 +708,8 @@ def outline(root: str, corpus: str, doc_id: str, *, class_map=(), corpus_roots=(
     extra_findings = _reference_findings_with_dupes_for_doc(
         rel, parsed, corpus, mapping, scan, foreign
     )
+    vocabulary = build_vocabulary(scan, mapping)
+    term_findings = _term_findings_for_scan(rel, parsed, mapping, vocabulary)
     return {
         "ok": True,
         "corpus": {"label": corpus, "root": root},
@@ -696,7 +723,8 @@ def outline(root: str, corpus: str, doc_id: str, *, class_map=(), corpus_roots=(
         },
         "children": [child_dict(child) for child in doc.children],
         "index": {"status": "fresh"},
-        "audit": [_audit_entry(f) for f in list(parsed.findings) + extra_findings],
+        "audit": [_audit_entry(f) for f in
+                  list(parsed.findings) + extra_findings + term_findings],
     }
 
 
@@ -732,6 +760,7 @@ def list_documents(root: str, corpus: str, *, class_map=(), corpus_roots=()) -> 
 
     docs: list[dict] = []
     audit: list[dict] = []
+    vocabulary = build_vocabulary(scan, mapping)
     for rel, result in scan.documents:
         doc = result.document
         assert doc is not None  # scan keeps only documents
@@ -747,11 +776,14 @@ def list_documents(root: str, corpus: str, *, class_map=(), corpus_roots=()) -> 
             }
         )
         # Findings aggregate in document order (scan order): the document's own
-        # parse findings first, then its reference and duplicate-alias findings.
+        # parse findings first, then its reference and duplicate-alias findings,
+        # then its S1d term findings (D-T-8=A).
         extra_findings = _reference_findings_with_dupes_for_doc(
             rel, result, corpus, mapping, scan, foreign
         )
-        audit.extend(_audit_entry(f) for f in list(result.findings) + extra_findings)
+        term_findings = _term_findings_for_scan(rel, result, mapping, vocabulary)
+        audit.extend(_audit_entry(f) for f in
+                     list(result.findings) + extra_findings + term_findings)
 
     return {
         "ok": True,
@@ -759,6 +791,54 @@ def list_documents(root: str, corpus: str, *, class_map=(), corpus_roots=()) -> 
         "documents": docs,
         "index": {"status": "fresh"},
         "audit": audit,
+    }
+
+
+# ---------------------------------------------------------------------------
+# terms_report (S1d): the `terms` subcommand payload
+# ---------------------------------------------------------------------------
+
+
+def terms_report(root: str, corpus: str, *, class_map=(), corpus_roots=()) -> dict:
+    """Derived coverage report of the primary corpus (D-T-5=A).
+
+    Gate order identical to ``list``: CLASS_MAP_INVALID before any scan, then
+    OUT_OF_CORPUS, integrity, index-cache — every error keeps ``audit`` [].
+    On success: ``terms`` (ordered by document rel path ascending, then entry
+    ordinal) plus the ``summary`` object; foreign corpus roots never feed the
+    vocabulary and are never scanned.
+    """
+    # 0. Invalid class-map entry: rejected before any scan; audit stays [].
+    mapping, _foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
+    if mapping is None:
+        assert isinstance(_foreign_or_error, dict)
+        return _invalid_class_map_envelope(
+            root, corpus, _foreign_or_error["message"]
+        )
+
+    scan = scan_corpus(root, corpus)
+    if scan.out_of_corpus_error is not None:
+        return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
+
+    # 1a. Integrity gate (S3c): after OUT_OF_CORPUS, BEFORE the cache gate.
+    integrity = _check_integrity(root, corpus, scan)
+    if integrity is not None:
+        return integrity
+
+    # 1b. Index-cache gate (S2), after the OUT_OF_CORPUS check.
+    stale = _check_freshness(root, corpus)
+    if stale is not None:
+        return stale
+
+    vocabulary = build_vocabulary(scan, mapping)
+    stats = collect_term_stats(scan, mapping, vocabulary)
+    return {
+        "ok": True,
+        "corpus": {"label": corpus, "root": root},
+        "terms": stats["terms"],
+        "summary": stats["summary"],
+        "index": {"status": "fresh"},
+        "audit": [],
     }
 
 
@@ -825,13 +905,16 @@ def open_element(root: str, corpus: str, element_id: str, *, class_map=(), corpu
     extra_findings = _reference_findings_with_dupes_for_doc(
         rel, owning, corpus, mapping, scan, foreign
     )
+    vocabulary = build_vocabulary(scan, mapping)
+    term_findings = _term_findings_for_scan(rel, owning, mapping, vocabulary)
     return {
         "ok": True,
         "corpus": {"label": corpus, "root": root},
         "doc": _doc_dict(rel, doc, mapping),
         "element": _element_with_body(element),
         "index": {"status": "fresh"},
-        "audit": [_audit_entry(f) for f in list(owning.findings) + extra_findings],
+        "audit": [_audit_entry(f) for f in
+                  list(owning.findings) + extra_findings + term_findings],
     }
 
 
@@ -890,6 +973,8 @@ def resolve(root: str, corpus: str, identifier: str, *, class_map=(), corpus_roo
         extra_findings = _reference_findings_with_dupes_for_doc(
             rel, owning, corpus, mapping, scan, foreign
         )
+        vocabulary = build_vocabulary(scan, mapping)
+        term_findings = _term_findings_for_scan(rel, owning, mapping, vocabulary)
         return {
             "ok": True,
             "corpus": {"label": corpus, "root": root},
@@ -903,7 +988,8 @@ def resolve(root: str, corpus: str, identifier: str, *, class_map=(), corpus_roo
             "doc": _doc_dict(rel, doc, mapping),
             "element": _element_identity(resolved_element),
             "index": {"status": "fresh"},
-            "audit": [_audit_entry(f) for f in list(owning.findings) + extra_findings],
+            "audit": [_audit_entry(f) for f in
+                      list(owning.findings) + extra_findings + term_findings],
         }
 
     def _ambiguous(candidates: list, message: str) -> dict:

@@ -5,6 +5,7 @@ Usage:
 
     python3 -m docassist outline  --root DIR --corpus LABEL --doc ID  [flags]
     python3 -m docassist list     --root DIR --corpus LABEL           [flags]
+    python3 -m docassist terms    --root DIR --corpus LABEL           [flags]
     python3 -m docassist open     --root DIR --corpus LABEL --id ID   [flags]
     python3 -m docassist resolve  --root DIR --corpus LABEL --id ID   [flags]
     python3 -m docassist reindex  --root DIR --corpus LABEL
@@ -66,7 +67,8 @@ import sys
 
 from .index import check_cache
 from .mint import mint_id
-from .read import list_documents, open_element, outline, reindex, resolve, scan_corpus
+from .read import (list_documents, open_element, outline, reindex, resolve,
+                   scan_corpus, terms_report)
 
 # Repository defaults applied only when zero --class-map flags are given.
 DEFAULT_CLASS_MAP = ("CHANGELOGS=exempt", "sessions=decision-record")
@@ -119,6 +121,17 @@ def build_parser() -> argparse.ArgumentParser:
     list_p.add_argument("--root", required=True, help="Corpus root directory.")
     list_p.add_argument("--corpus", required=True, help="Corpus label.")
     _add_s1c_flags(list_p)
+
+    terms_p = sub.add_parser(
+        "terms",
+        help=(
+            "Derived term-coverage report: glossary vocabulary with backlinks "
+            "and unmarked canonical-form occurrence counts (slice S1d)."
+        ),
+    )
+    terms_p.add_argument("--root", required=True, help="Corpus root directory.")
+    terms_p.add_argument("--corpus", required=True, help="Corpus label.")
+    _add_s1c_flags(terms_p)
 
     open_p = sub.add_parser(
         "open", help="Open one element (document/L1/L2) by its ID."
@@ -460,6 +473,10 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
         )
     if args.command == "list":
         return list_documents(
+            args.root, args.corpus, class_map=class_map, corpus_roots=corpus_roots
+        )
+    if args.command == "terms":
+        return terms_report(
             args.root, args.corpus, class_map=class_map, corpus_roots=corpus_roots
         )
     if args.command == "open":
