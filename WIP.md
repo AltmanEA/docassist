@@ -14,6 +14,7 @@
 ## Implementation: Documentation Assistant
 
 - [x] Distribution packaging + host install guide (operator task 2026-12-15): `pyproject.toml` (zero-deps wheel, console script, dynamic version), CLI `--version`, `docassist/INSTALL.md` (wheel install, runtime files, `.gitignore`, class map, transport, framework-audit boundary)
+- [x] Worker wrapper + corpus migration plan (operator task 2026-12-15): `docassist/skills/docassist-worker/SKILL.md` (drives read → prepare → approve → apply → transport commit, intent schema, public precondition-hash recipe, refusal table) + `docassist/MIGRATION.md` (phases 0-5: scope, structural fit, mint outside live tree, audit/repair, polygon validation, atomic cutover with rollback); package-data ships all docs in the wheel
 - [x] Annul the first implementation-design session (`sessions/sess-impl-design/ANNULLED.md`)
 - [x] Prepare the launch prompt for the principles consilium (`sessions/sess-impl-principles/launch-prompt.md`)
 - [x] Principles consilium: run `sess-impl-principles` (consensus in `sessions/sess-impl-principles/consensus-doc.md`)

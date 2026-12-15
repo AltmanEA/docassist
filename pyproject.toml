@@ -26,6 +26,10 @@ docassist = "docassist.cli:main"
 
 [tool.setuptools]
 packages = ["docassist"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+docassist = ["README.md", "INSTALL.md", "MIGRATION.md", "skills/docassist-worker/SKILL.md"]
 
 [tool.setuptools.dynamic]
 version = { attr = "docassist.__version__" }

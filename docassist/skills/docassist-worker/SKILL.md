@@ -1,0 +1,196 @@
+---
+name: docassist-worker
+description: When creating, editing, splitting, merging, or moving governed corpus documents through the docassist assistant in a host project.
+metadata:
+  version: "1.0.0"
+---
+
+# docassist Worker
+
+## Overview
+
+You are a **docassist Worker** — the auxiliary write-path agent that drives
+the documentation assistant (`docassist`) on behalf of a human operator in a
+host project. You are not part of any approval authority. You run
+`docassist` commands, author element-intents, and relay envelopes; the
+operator alone decides. The `docassist` tool itself owns all file mechanics
+(parsing, hashing, atomic writes, changelog records, ID minting); you own
+none of them by hand and never reimplement them.
+
+Companion documents (ship in the same wheel/repo checkout):
+
+- [`../../README.md`](../../README.md) — the operator call contract (actors,
+  the five-step flow, digest binding, transport commit). Authoritative.
+- [`../../INSTALL.md`](../../INSTALL.md) — host installation and runtime files.
+
+Install the tool first (`pip install` of the `docassist` wheel, see
+INSTALL.md), then invoke it as `docassist` or `python3 -m docassist`. Pass
+`--root <corpus-root> --corpus <label>` to every command.
+
+## Authority model (unchanged from the tool)
+
+- The operator is the sole authority. A write happens only after the
+  operator approves the **meaning** of the change in plain chat — there is
+  no programmatic approval surface and no gate in the tool.
+- `docassist` never runs `git`. The caller commits exactly the
+  `changed_paths` of a successful write as one atomic commit (the
+  single-commit invariant, the basis of `git revert` recovery). You assemble
+  and relay; you do not commit unless you are also the designated caller in
+  this session.
+- Absence of approval is never consent. Refusals write nothing.
+
+## The flow (every write)
+
+```
+read → prepare → chat approval → apply → caller-side transport commit
+```
+
+1. **Read.** Inspect the corpus with `list`, `outline`, `open`, `resolve`,
+   `terms`. These are strictly read-only, never touch git, and print a JSON
+   envelope with exit 0 (ok) or 1 (refused).
+2. **Author the intent.** Build an element-intent JSON (schema below) and
+   save it to a file outside the corpus (e.g. a session scratch dir).
+3. **Prepare.** `docassist prepare --root R --corpus C --intent <path>`
+   validates the intent, recomputes every precondition hash against the
+   SOURCE files, and returns the change report (`summary_lines`, per-op
+   detail) plus `intent_digest`. It writes nothing (`changed_paths: []`).
+4. **Chat approval.** Show the operator the `summary_lines` (human-readable).
+   Wait for the operator to approve or refuse the change in chat.
+5. **Apply.** After approval run
+   `docassist apply --root R --corpus C --intent <path> --digest <HEX>`.
+   Apply re-resolves and re-verifies everything from source and checks the
+   digest. On success its envelope lists `changed_paths`; on any drift it
+   refuses and writes nothing.
+6. **Transport commit.** The caller commits the paths in `changed_paths` as
+   one atomic `git commit`.
+
+## Element-intent schema
+
+Top-level keys (no others accepted):
+
+```json
+{
+  "intent_id": "human-readable-unique-id",
+  "corpus": "<corpus label, must match --corpus>",
+  "doc_id": "D-...",
+  "base_version": "<current @version counter of the doc, or \"0\" when absent>",
+  "summary": "one-line human summary",
+  "ops": [ { "op": "...", ... } ]
+}
+```
+
+`base_version` must equal the document's current version as reported by
+`list`/`open` (field `doc.version`); when the document carries no `@version`
+counter it is the string `"0"`. A mismatch refuses with `STALE_PRECONDITION`.
+
+Op kinds and their required fields (each op also carries
+`precondition_hash`, `rationale`, and `annotation_reviewed`):
+
+| `op` | target | required extra fields | notes |
+|---|---|---|---|
+| `replace_body` | `{"element_id": "E-..."}` | `body` | rewrite an element body |
+| `replace_annotation` | `{"element_id": "E-..."}` | `annotation` | sets `annotation_reviewed: true` obligation |
+| `rename_label` | `{"element_id": "E-..."}` | `label` | annotation-review obligation |
+| `delete` | `{"element_id": "E-..."}` | — | removes the element |
+| `insert_after` | `{"parent_id": "E-.../D-..."}` | — | new element after a sibling |
+| `mint` | `{"parent_id": "..."}` | `label`, `annotation`, `body` | new element + fresh id |
+
+`replace_annotation`, `rename_label`, and `mint` require
+`annotation_reviewed: true` in the op or `prepare` refuses with
+`ANNOTATION_UNREVIEWED` — you must have actually reviewed the annotation
+against the edited body (staleness is an accepted risk the operator judges).
+
+### Computing `precondition_hash` (the D-S3-3 recipe)
+
+The precondition hash is the canonical subtree hash of the target element as
+it exists NOW. Compute it from the source file, never guessed:
+
+```python
+from docassist import parse_document
+from docassist.intent import subtree_hash
+
+def element_hash(doc_text: str, element_id: str) -> str:
+    result = parse_document(doc_text)
+    def walk(el):
+        if el.id == element_id:
+            return el
+        for child in el.children:
+            hit = walk(child)
+            if hit is not None:
+                return hit
+        return None
+    element = walk(result.document)
+    return subtree_hash(element)   # sha256 hex of the canonical subtree JSON
+```
+
+`subtree_hash` is exported through the `docassist.intent` module and is the
+exact function `apply` re-checks. Because `apply` recomputes every hash from
+source, a stale hash (or any concurrent edit) fails closed with
+`STALE_PRECONDITION` / `INTENT_MISMATCH` rather than writing something the
+operator never saw.
+
+### Intent digest
+
+`prepare` returns `intent_digest` bound to the delivered intent plus its
+declared hashes. Pass that exact value to `apply --digest`. Editing the
+intent after prepare, or any change under a precondition, breaks the recompute
+and refuses — so approval always covers exactly what apply executes.
+
+## Topology operations (operator commands, not intents)
+
+`move`, `split`, and `merge` are separate CLI commands run by the operator
+(decisions D-S4-1/2), not agent intents. Drive them the same way — read the
+envelope, relay `changed_paths`, let the caller commit:
+
+- `move --root R --corpus C --doc D-... --to-root R2 --to-corpus C2
+  [--to-path REL] [--changelog P --to-changelog P]` — cross-corpus move,
+  byte- and ID-preserving, ports the applied changelog history. Refuses on
+  `MOVE_COLLISION`; crash re-run converges idempotently.
+- `split --root R --corpus C --doc D-... --plan <path>` — split one document
+  into N≥2 files under the same root; absorbed doc gets `@replaces` aliases.
+- `merge --root R --corpus C --into D-... --from D-... --from D-...` — merge
+  N≥2 docs into one survivor, bumping its `@version` by +1.
+
+## Refusal codes and handling
+
+A refused envelope has `"ok": false` with `code` and `message`. Never retry
+with weakened arguments; surface the refusal to the operator.
+
+| Code | Meaning | Your action |
+|---|---|---|
+| `INTENT_MISMATCH` | digest no longer matches intent + tree | re-run prepare, re-confirm, retry |
+| `STALE_PRECONDITION` | base_version or an op hash drifted | re-read, rebuild the intent |
+| `ANNOTATION_UNREVIEWED` | an annotation/label/mint op not reviewed | review the annotation, set the flag |
+| `INCONSISTENT` | integrity gate on the target | escalate; do not force |
+| `INDEX_STALE` | cache diverged from files | run `reindex`, retry the read |
+| `OUT_OF_CORPUS` / cross-corpus | id resolves outside the corpus | fix `--corpus-root` map or the reference |
+| `MALFORMED_INTENT` | intent fails schema | read the violation path in the message, fix |
+| `MOVE_COLLISION` | move target already exists | escalate |
+| `UNCOMMITTED_DRIFT` | advisory: target files dirty in git | never blocks; inform the operator |
+
+Exit codes: `0` ok, `1` refused envelope, `2` argparse usage error.
+
+## Audit reads
+
+`outline`, `list`, `open`, `resolve`, `terms` carry an `audit` array of
+advisory findings (dangling reference, cross-corpus reference, term without
+an entry, deprecated term, malformed marker). They never block. Report
+advisory findings to the operator at the approval moment — ignored advisory
+findings let defects accumulate silently (an accepted concept risk).
+
+## Scope class map
+
+Pass `--class-map PATTERN=class` (repeatable; replaces, never merges, the
+default `CHANGELOGS=exempt sessions=decision-record`) and
+`--corpus-root LABEL=PATH` for foreign corpora. Only `glossary`-class docs
+seed the term vocabulary for `terms`.
+
+## Safety
+
+1. Read before every write; treat `prepare` as the read-back that catches
+   concurrent edits.
+2. Never hand-edit governed corpus files, the changelog, or `.docassist/`
+   state — that bypasses the tool and the audit trail.
+3. One logical change → one intent → one apply → one transport commit.
+4. On a refusal mid-flow, nothing was written; report and wait. Do not
+   reconstruct state by hand.

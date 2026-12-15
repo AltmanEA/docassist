@@ -6,6 +6,15 @@ tool owns. The operator call contract — actors, the read → prepare →
 approval → apply → commit flow, digest binding — is a separate document:
 [`README.md`](README.md). This file is installation only.
 
+Companion docs in the same package tree:
+
+- [`MIGRATION.md`](MIGRATION.md) — converting an existing corpus into a
+  governed corpus (phases, polygon validation, atomic cutover, rollback).
+- [`skills/docassist-worker/SKILL.md`](skills/docassist-worker/SKILL.md) —
+  the Worker agent skill that drives the write path (intent authoring,
+  precondition-hash recipe, refusal handling). Drop it into the host's
+  skills directory to register it.
+
 ## Prerequisites
 
 - Python **>= 3.10** (CPython; `argparse`, `hashlib`, `json`, `os`, `re`,
