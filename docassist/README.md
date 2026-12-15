@@ -1,0 +1,104 @@
+# docassist — operator call contract
+
+The documentation assistant (`docassist`) is the write layer of the Council
+documentation model. It implements exactly two write-path operations,
+`prepare` and `apply`, over an **element-intent** — a structured change
+proposal that names element ids and precondition hashes, never file paths or
+line numbers. This README is the prose contract for how the surrounding
+actors drive those operations; it is documentation only, with no code gate
+enforcing it (operator decision D-S4-3=A).
+
+## Actors
+
+| Actor | Role in the write flow |
+|---|---|
+| Council / orchestrator | authors the element-intent JSON and runs `prepare`; presents the change report in chat |
+| Documentation Worker agent | executes `prepare`, then `apply` after approval; assembles the changeset; relays envelopes |
+| Operator | approves the MEANING of the change in plain chat from the summary — semantic approval, no tool gate; owns the audit trail |
+| Caller (the side that commits) | performs the single atomic `git commit` of every path listed in `changed_paths` |
+| Documentator (`docassist` itself) | parsing, verification, hashing, digest, atomic renames, changelog record — all file mechanics; never touches git history |
+
+## The flow: read → prepare → chat approval → apply → caller-side commit
+
+1. **Read.** Inspect the corpus through the read operations (`list`, `open`,
+   `resolve`, `outline`). Reads are strictly read-only and never invoke git.
+2. **Prepare.** `docassist.write.prepare(root, corpus, intent)` validates the
+   intent schema, resolves every target by exact id against the SOURCE files,
+   recomputes every per-op `precondition_hash`, checks annotation review, and
+   returns the change report plus the `intent_digest`. It writes NOTHING
+   anywhere — its ok-envelope carries `"changed_paths": []` to make the
+   symmetry explicit.
+3. **Chat approval.** The operator reads the human-readable `summary_lines`
+   and approves (or refuses) the meaning of the change in chat. There is no
+   programmatic approval surface: the approval is conversational, and the
+   commit audit downstream is the durable error control.
+4. **Apply.** After approval, the SAME intent object plus the digest taken
+   from the prepare report goes to `docassist.write.apply(...)`. Apply
+   re-resolves and re-verifies EVERYTHING from the source files — it never
+   trusts the cache — and verifies the provided `intent_digest` against a
+   fresh recompute before writing. If anything moved since prepare ran, apply
+   refuses instead of guessing: `INTENT_MISMATCH` when the digest no longer
+   matches the delivered intent + current tree, `STALE_PRECONDITION` when a
+   base version or an op precondition hash drifted. A refusal writes nothing
+   anywhere; re-run prepare, re-confirm with the operator, retry.
+5. **Caller-side transport commit.** The successful apply ok-envelope lists
+   every file the operation wrote under the root key **`changed_paths`**
+   (corpus-relative POSIX paths, document → changelog → cache order). The
+   CALLER commits exactly those paths as ONE atomic `git commit` — that
+   commit is the *transport commit*, the single point at which the change
+   becomes visible to git history. `changed_paths` is the caller's commit
+   manifest; it is authoritative, complete, and never hypothetical.
+
+## Digest binding
+
+`intent_digest` binds the approved text to the bytes: it is computed over the
+intent AS DELIVERED together with its declared precondition hashes. Passing
+it to `apply` proves both halves are still consistent with each other; any
+edit to the intent fields or any change under the preconditions fails the
+recompute and answers `INTENT_MISMATCH` / `STALE_PRECONDITION` rather than
+applying something the operator never saw. Approval therefore covers exactly
+what apply will execute.
+
+## changed_paths — the commit manifest
+
+- Normal apply, no index cache existed: `[doc_rel, changelog_rel]`. An absent
+  cache is never created, so it is not listed.
+- Normal apply where a cache existed before the write: the refreshed cache
+  joins last — `[doc_rel, changelog_rel, ".docassist/index.json"]`.
+- Heal arm (`applied.fix == "changelog-completed"`): the document was NOT
+  rewritten, so its path does NOT appear — `[changelog_rel]` only. This
+  absence is the key discriminator when choosing what to commit.
+- Prepare: always `[]`. Error envelopes (`ok=false`) carry NO `changed_paths`
+  key at all; a refusal has written nothing to commit.
+
+## docassist never commits
+
+docassist **never commits**. It never invokes `git commit`, `git add`, or any
+history-writing git command — git is used solely by the advisory
+`UNCOMMITTED_DRIFT` probe (a read-only targeted `git status --porcelain` on
+the write path that warns when governed files are dirty relative to HEAD).
+All atomicity lives at the filesystem level: whole-file temp-write + fsync +
+exactly one `os.replace` per artifact. Transporting the change into history —
+one atomic commit by the caller over the manifest above — is the operator's
+side of the contract, observable by the commit audit.
+
+## Idempotence: ALREADY_APPLIED
+
+Every successful apply appends one durable record to the per-corpus
+changelog naming the intent id and digest. Re-applying the same intent later
+answers `ALREADY_APPLIED` before anything is written: the durable record
+outranks even a now-stale base version. A duplicated or replayed apply is
+therefore harmless, and the changelog doubles as the human-readable audit of
+everything that ever landed.
+
+## The heal arm: changelog completion after a crash between renames
+
+A window exists between the document rename and the changelog append: if the
+process dies there, the document is already stamped `@changelog: applied
+<intent_id>` while the changelog lacks the record. Re-applying the same
+intent+digest detects exactly this state and HEALS it instead of refusing:
+the document rewrite and version bump are skipped, ONLY the missing
+changelog record is appended (`applied.fix == "changelog-completed"`, base
+version deliberately unchecked because the document already moved on), and
+`changed_paths` lists just the changelog. Recovery is idempotent by design —
+no manual reconciliation is ever needed.

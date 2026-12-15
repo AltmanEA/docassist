@@ -62,6 +62,12 @@ feed ``unaddressed`` like every other advisory code.
 
 Slice S3b adds :func:`apply`, the actual write step described in the module
 docstring above; ``prepare`` itself remains strictly read-only.
+
+See docassist/README.md for the operator call contract (S4a): every ok=true
+envelope carries the top-level ``changed_paths`` manifest the CALLER commits
+atomically (``[]`` on prepare, ``[doc_rel, changelog_rel]`` plus the cache
+rel path only when a pre-existing cache was refreshed on apply); error
+envelopes stay unchanged and never carry the key.
 """
 
 from __future__ import annotations
@@ -446,6 +452,10 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
         "index": {"status": "fresh"},
         "report": report,
         "audit": audit_entries,
+        # Slice S4a transport contract: prepare writes NOTHING anywhere, so
+        # the caller's commit manifest is always the empty list here. Error
+        # envelopes never carry this key (contract symmetry).
+        "changed_paths": [],
     }
 
 
@@ -1365,6 +1375,12 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
             "index": {"status": "fresh"},
             "report": report,
             "audit": audit_entries,
+            # Slice S4a transport contract (heal arm): the document was NOT
+            # rewritten on this branch — it never enters the manifest. Only
+            # the completed changelog record lands (plus the refreshed cache
+            # when a pre-existing cache existed before the write, D-S3-7/A).
+            "changed_paths": [os.path.relpath(cl_path, root).replace(os.sep, "/")]
+                             + ([_cache_rel()] if cache_status == "refreshed" else []),
             "applied": {
                 "changed": 0,
                 "changelog": os.path.relpath(cl_path, root).replace(os.sep, "/"),
@@ -1507,6 +1523,14 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
         "index": {"status": "fresh"},
         "report": report,
         "audit": audit_entries,
+        # Slice S4a transport contract: exactly the files apply WROTE — target
+        # document then changelog; the refreshed index cache joins at the end
+        # ONLY when it existed before the write (D-S3-7/A refresh-only-if-
+        # exists gate). The caller commits these paths atomically (README §5);
+        # docassist itself never commits.
+        "changed_paths": [rel_path,
+                          os.path.relpath(cl_path, root).replace(os.sep, "/")]
+                         + ([_cache_rel()] if cache_status == "refreshed" else []),
         "applied": {
             "changed": changed,
             "changelog": os.path.relpath(cl_path, root).replace(os.sep, "/"),
@@ -1520,6 +1544,20 @@ def _cache_file(root: str) -> str:
     from .index import cache_path
 
     return cache_path(root)
+
+
+def _cache_rel() -> str:
+    """Corpus-relative POSIX path of the on-demand index cache (S4a).
+
+    Derived from :func:`docassist.index.cache_path` over a single-segment
+    placeholder root, so the ``changed_paths`` transport manifest can never
+    drift from the real cache location (D-S3-7/A refresh decision)."""
+    from .index import cache_path
+
+    absolute = cache_path("<placeholder>")
+    base = os.path.dirname(os.path.dirname(absolute))  # strip <placeholder>/
+    rel = os.path.relpath(absolute, base)
+    return rel.replace(os.sep, "/")
 
 
 def _summary_line_applied(op: dict, element) -> str:

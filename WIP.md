@@ -35,5 +35,9 @@
     Operator decision (2026-12-15): D-S3-7=A (apply refreshes the index cache only if it already exists; never creates it — consistent with D-S3-5/A on-demand cache)
   - [x] S3c: integrity — INCONSISTENT gate on all four reads + prepare/apply (after OUT_OF_CORPUS, before INDEX_STALE), idempotent changelog completion (`applied.fix=changelog-completed`), UNCOMMITTED_DRIFT advisory via targeted git status (write path only, never blocks), acceptance battery — 388 tests green; run `sessions/sess-build-s3/impl-run-2026-12-15T08-55-1/`
   - [ ] S4: Council/Worker call contract, approval digest, transport commit, cross-corpus move, split/merge
+    Operator decisions (2026-12-15): D-S4-1=A (move = separate CLI command, operator operation not agent intent), D-S4-2=A (document split/merge = CLI commands; element-level split/merge stays intent-ops from S3), D-S4-3=A (transport commit: docassist never commits; reports carry `changed_paths` manifest; call contract documented in prose), extra code approved: MOVE_COLLISION (move target collision refusal)
+   - [x] S4a: transport contract — `changed_paths` on prepare/apply/heal envelopes (heal arm excludes doc path), `docassist/README.md` call contract — 395 tests green; run `sessions/sess-build-s4/impl-run-2026-12-15T10-15-1/`
+   - [ ] S4b: `move` — cross-corpus document move, both changelogs, MOVE_COLLISION, idempotent crash recovery — plan `sessions/sess-build-s4/target-task-s4b.md`
+   - [ ] S4c: `split`/`merge` — document-level with `@replaces` aliases, changelog records, SPLIT resolve acceptance
 
 ## Archived
