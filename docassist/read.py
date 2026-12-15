@@ -54,6 +54,7 @@ for all four operations.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Optional
 
 from .aliases import walk_alias
@@ -105,6 +106,146 @@ def _check_freshness(root: str, corpus: str):
     if verdict.present and not verdict.matches:
         return _stale_envelope(root, corpus)
     return None
+
+
+# ---------------------------------------------------------------------------
+# Slice S3c: integrity gate — post-rename crash contract (shared helper)
+# ---------------------------------------------------------------------------
+
+#: Literal prefix of a document's ``@changelog`` metadata value that arms the
+#: integrity gate; everything else (legacy free strings, empty, missing) is
+#: inert. The token AFTER the prefix is the intent id the changelog must
+#: carry as its LAST record (S3c trigger condition).
+APPLIED_CHANGELOG_PREFIX = "applied "
+
+_APPLIED_TOKEN_RE = re.compile(r"^(\S+)(?:\s|$)")
+_RECORD_LINE_RE = re.compile(r"^\s*-\s+intent\s+(\S+)(?:\s|$)")
+
+
+def _default_changelog_path(root: str, corpus: str) -> str:
+    """Default per-corpus changelog document path ``<root>/CHANGELOGS/<corpus>.md``."""
+    return os.path.join(root, "CHANGELOGS", f"{corpus}.md")
+
+
+def _extract_applied_intent_id(value: Optional[str]) -> Optional[str]:
+    """Intent id named by a ``@changelog`` value starting with ``"applied "`."""
+    if not isinstance(value, str) or not value.startswith(APPLIED_CHANGELOG_PREFIX):
+        return None
+    match = _APPLIED_TOKEN_RE.match(value[len(APPLIED_CHANGELOG_PREFIX):])
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def _changelog_head_state(path: str) -> tuple[bool, bool, Optional[str]]:
+    """Read-only parse of the changelog HEAD of *path*.
+
+    Returns ``(exists, has_records_under_h1, head_record_line)``. *head* is
+    the last non-empty line when at least one markdown record line
+    (``- intent ...`` form) exists under an H1 heading; it is None when the
+    file is absent, holds no H1 or carries no records under it. Strictly
+    read-only: never writes, never invokes external tools.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return False, False, None
+    lines = text.splitlines()
+    h1_seen = False
+    records: list[str] = []
+    for raw in lines:
+        if raw.startswith("# ") and not h1_seen:
+            h1_seen = True
+            continue
+        if not h1_seen or not raw.strip():
+            continue
+        if _RECORD_LINE_RE.match(raw):
+            records.append(raw.strip())
+    if not h1_seen or not records:
+        return True, False, None
+    return True, True, records[-1]
+
+
+def _changelog_head_is_consistent(head: Optional[str], intent_id: str) -> bool:
+    """Head record matches iff it contains the substring ``intent <id> ``."""
+    if head is None:
+        return False
+    return f"intent {intent_id} " in head
+
+
+def _integrity_error(scan, root: str, corpus: str, cl_path: str) -> Optional[dict]:
+    """The INCONSISTENT envelope over *scan*, or None when every stamped
+    document's changelog history is consistent (or untriggered).
+
+    Trigger shape (EXACTLY, S3c): a scanned document whose @id resolves and
+    whose metadata carries ``@changelog`` starting with the literal prefix
+    ``"applied "``; its intent id must then appear in the changelog HEAD as
+    ``intent <id> `` (substring). Documents without @id are never checked —
+    which also exempts the changelog document itself (its records live below
+    the H1 with no per-record metadata lines); other @changelog values never
+    trigger. Multiple inconsistent documents: the FIRST by scan order (sorted
+    relative posix path) is NAMED AS THE SUBJECT; every stamped mismatching
+    document id still appears in the message. The message names doc_id(s), the
+    expected intent id(s) and the word ``changelog``, plus what the changelog
+    head says (missing file / no records under the H1 / foreign head). Audit
+    stays [].
+    """
+    hits: list[tuple[str, str, str]] = []  # (rel, doc_id, intent_id)
+    reason: Optional[str] = None
+    exists = True
+    for rel, result in scan.documents:
+        doc = result.document
+        assert doc is not None  # scan keeps only parsed documents
+        if doc.id is None:
+            continue  # unowned document: never checked
+        intent_id = _extract_applied_intent_id(doc.changelog)
+        if intent_id is None:
+            continue  # legacy/empty/missing @changelog value: inert
+        exists, has_records, head = _changelog_head_state(cl_path)
+        if _changelog_head_is_consistent(head, intent_id):
+            continue
+        if not has_records:
+            if not exists:
+                cur_reason = "the changelog file is missing"
+            else:
+                cur_reason = ("the changelog file holds no records under its "
+                              "H1")
+        else:
+            cur_reason = f"the changelog head names different intents ({head!r})"
+        hits.append((rel, doc.id, intent_id))
+        if reason is None:
+            reason = cur_reason
+
+    if not hits:
+        return None
+    rel, doc_id, intent_id = hits[0]
+    located = rel if exists else cl_path.replace(os.sep, "/")
+    others = ", ".join(f"'{_d}' ('applied {_i}')"
+                       for _r, _d, _i in hits[1:])
+    return _error_envelope(
+        root, corpus, "INCONSISTENT",
+        f"Document '{doc_id}' ({located}) declares '@changelog: applied "
+        f"{intent_id}' but {reason}; the document and the changelog disagree "
+        "(crash between the two renames) — complete the missing changelog "
+        f"record of corpus '{corpus}' by re-applying intent '{intent_id}' to "
+        f"document '{doc_id}'"
+        + (f"; further stamped mismatches: {others}" if others else ""),
+    )
+
+
+def _check_integrity(root: str, corpus: str, scan, *, changelog=None):
+    """Shared integrity gate of slice S3c (ONE helper for every call site).
+
+    Returns None when the corpus history is consistent (or nothing arms the
+    gate); otherwise the ``INCONSISTENT`` error envelope (audit stays []).
+    Placement contract: AFTER OUT_OF_CORPUS, BEFORE the INDEX_STALE cache gate
+    (a broken history outranks a stale cache). Strictly read-only: it READS
+    the changelog file and never writes anything, never invokes git. Used by
+    all four read operations AND by prepare/apply.
+    """
+    cl_path = _default_changelog_path(root, corpus) if changelog is None else changelog
+    return _integrity_error(scan, root, corpus, cl_path)
 
 
 def _duplicate_alias_findings_for_doc(
@@ -493,12 +634,19 @@ def outline(root: str, corpus: str, doc_id: str, *, class_map=(), corpus_roots=(
             f"(expected 'D-'/'E-' + 10 uppercase Crockford Base32 characters)",
         )
 
+    scan = scan_corpus(root, corpus)
+
+    # 1a. Integrity gate (S3c): broken history outranks a stale cache; placed
+    # after the OUT_OF_CORPUS scan and BEFORE the INDEX_STALE cache gate.
+    integrity = _check_integrity(root, corpus, scan)
+    if integrity is not None:
+        return integrity
+
     # 1b. Index-cache gate (S2): diverged cache blocks any read of it.
     stale = _check_freshness(root, corpus)
     if stale is not None:
         return stale
 
-    scan = scan_corpus(root, corpus)
     matches = [(rel, result) for rel, result in scan.documents
                if result.document is not None and result.document.id == doc_id]
 
@@ -572,6 +720,11 @@ def list_documents(root: str, corpus: str, *, class_map=(), corpus_roots=()) -> 
     if scan.out_of_corpus_error is not None:
         return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
 
+    # 1a. Integrity gate (S3c): after OUT_OF_CORPUS, BEFORE the cache gate.
+    integrity = _check_integrity(root, corpus, scan)
+    if integrity is not None:
+        return integrity
+
     # 1b. Index-cache gate (S2), after the OUT_OF_CORPUS check.
     stale = _check_freshness(root, corpus)
     if stale is not None:
@@ -631,6 +784,11 @@ def open_element(root: str, corpus: str, element_id: str, *, class_map=(), corpu
     scan = scan_corpus(root, corpus)
     if scan.out_of_corpus_error is not None:
         return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
+
+    # 1a. Integrity gate (S3c): after OUT_OF_CORPUS, BEFORE the cache gate.
+    integrity = _check_integrity(root, corpus, scan)
+    if integrity is not None:
+        return integrity
 
     # 1b. Index-cache gate (S2), after the OUT_OF_CORPUS check.
     stale = _check_freshness(root, corpus)
@@ -699,6 +857,11 @@ def resolve(root: str, corpus: str, identifier: str, *, class_map=(), corpus_roo
     scan = scan_corpus(root, corpus)
     if scan.out_of_corpus_error is not None:
         return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
+
+    # 1a. Integrity gate (S3c): after OUT_OF_CORPUS, BEFORE the cache gate.
+    integrity = _check_integrity(root, corpus, scan)
+    if integrity is not None:
+        return integrity
 
     # 1b. Index-cache gate (S2), after the OUT_OF_CORPUS check.
     stale = _check_freshness(root, corpus)

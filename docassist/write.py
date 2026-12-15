@@ -1,4 +1,4 @@
-"""Write path of the documentation assistant — slices S3a/S3b.
+"""Write path of the documentation assistant — slices S3a/S3b/S3c.
 
 ``prepare`` is the READ-ONLY half of the write workflow (target-task.md
 §Prepare behavior steps 1–10): it validates an element-intent, resolves every
@@ -18,6 +18,30 @@ with its own atomic replace (the window between the two renames is the S3c
 INCONSISTENT window); an EXISTING index cache is refreshed from the post-write
 scan, an absent cache is never created. Every refusal writes NOTHING anywhere.
 
+Slice S3c adds THREE layers on top (write path ONLY):
+
+- integrity gate: after OUT_OF_CORPUS and BEFORE the INDEX_STALE cache gate
+  both ``prepare`` and ``apply`` reuse the SHARED read-side helper
+  :func:`docassist.read._check_integrity` (imported, never duplicated) — a
+  broken post-rename-crash history answers the INCONSISTENT envelope like
+  every other gate. The EXCEPTION is the fix arm: when the corpus is exactly
+  in the crash state this module can heal (see below), the gate is bypassed
+  and apply completes the missing changelog record instead of rewriting the
+  document.
+- idempotent completion (fix path): a delivered intent whose op targets all
+  resolve, whose declared precondition hashes equal the CURRENT subtree
+  hashes, whose doc_id names the stamped POST-APPLY document carrying exactly
+  ``@changelog: applied <this intent_id>`` and which is version-bumped while
+  the changelog lacks the record — apply skips the rewrite/version bump and
+  appends ONLY the missing record (ok=true, status "applied",
+  ``applied.fix == "changelog-completed"``); base_version is NOT checked on
+  that branch (the document already moved on), ALREADY_APPLIED still wins
+  whenever the durable record exists.
+- UNCOMMITTED_DRIFT advisory (D-S3-6=A): ``_uncommitted_drift_findings``
+  probes targeted ``git status --porcelain`` for the target/changelog rel
+  paths (NEVER raises, NEVER blocks); findings ride the write-path audit
+  buckets as advisory five-key entries. Read operations never invoke git.
+
 Envelope contract follows :mod:`docassist.read`: every answer carries
 ``corpus``/``index``/``audit``; failures carry ``error = {code, message}``.
 Success carries ``report`` with EXACTLY ``{report_id, corpus, doc_id,
@@ -32,6 +56,9 @@ lists codes prepare cannot address (advisory, never blocking). A broken
 metadata line in the target document's file makes its ``@id`` unresolvable, so
 its PARSE_ERROR finding pre-empts ID_UNRESOLVED for that very ``doc_id``
 (orchestrator decision 4). Foreign documents' findings are never included.
+UNCOMMITTED_DRIFT entries are write-path advisories bound to rel paths
+(element_id/line null) — they append AFTER the document-scoped findings and
+feed ``unaddressed`` like every other advisory code.
 
 Slice S3b adds :func:`apply`, the actual write step described in the module
 docstring above; ``prepare`` itself remains strictly read-only.
@@ -41,6 +68,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import tempfile
 
 from .aliases import walk_alias
@@ -50,7 +78,10 @@ from .read import (
     _audit_entry,
     _candidate,
     _check_freshness,
+    _check_integrity,
+    _default_changelog_path,
     _error_envelope,
+    _extract_applied_intent_id,
     _invalid_class_map_envelope,
     _parse_s1c_args,
     _reference_findings_with_dupes_for_doc,
@@ -59,6 +90,58 @@ from .read import (
 
 #: Cap of human-readable lines in a change report (contract: <= 7).
 SUMMARY_LINE_CAP = 7
+
+
+# ---------------------------------------------------------------------------
+# Slice S3c: UNCOMMITTED_DRIFT probe (write path only — reads NEVER git-probe)
+# ---------------------------------------------------------------------------
+
+
+def _uncommitted_drift_findings(root: str, rel_paths) -> list[dict]:
+    """Advisory ``UNCOMMITTED_DRIFT`` entries for dirty *rel_paths* under *root*.
+
+    Contract (target-task.md §Detection details): one targeted
+    ``git status --porcelain -- <rel>`` per rel path with
+    cwd ``os.path.realpath(root)``; ANY porcelain output yields exactly ONE
+    five-key entry ``{code, severity, message, element_id, line}`` with
+    code ``UNCOMMITTED_DRIFT``, severity ``advisory``, a message naming the
+    rel path and nulls where unknown. NEVER raises: missing git executable,
+    root outside any repo, a corrupt ``.git``, an absent path or non-string
+    inputs all answer silence (``[]``); a missing root is silent too (the
+    OUT_OF_CORPUS gate owns that refusal upstream). Strictly write-path: no
+    read operation ever invokes git.
+    """
+    findings: list[dict] = []
+    if not isinstance(rel_paths, (list, tuple)):
+        return findings
+    paths = [str(p) for p in rel_paths if isinstance(p, str) and p]
+    if not paths:
+        return findings
+    try:
+        full_root = os.path.realpath(str(root))
+        if not os.path.isdir(full_root):
+            return findings
+        # One targeted porcelain call for the WHOLE pathspec list (a single
+        # git invocation per probe, like the contract's targeted status run);
+        # non-empty output means at least one listed path is dirty.
+        proc = subprocess.run(
+            ["git", "status", "--porcelain", "--", *paths],
+            cwd=full_root, capture_output=True, text=True, timeout=30,
+        )
+    except Exception:
+        return findings  # contract: never raises (no git / bad root / anything)
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        return findings
+    message = ("Uncommitted changes detected under git for corpus path(s): "
+               + ", ".join(paths))
+    findings.append({
+        "code": "UNCOMMITTED_DRIFT",
+        "severity": "advisory",
+        "message": message,
+        "element_id": None,
+        "line": None,
+    })
+    return findings
 
 
 def _element_entry(op: dict, element=None, owning_rel: str | None = None) -> dict:
@@ -124,10 +207,17 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
     — S3a only accepts it: the default scan already skips such a document
     (no H1-less-id crash) and foreign-class findings stay out of the report.
 
-    Steps in order: schema validation → OUT_OF_CORPUS → index-freshness gate →
-    doc resolution (PARSE_ERROR of the target file first) → base_version check
-    → per-op target resolution + precondition re-check + review check →
-    report assembly with the target-document-only audit. NEVER writes.
+    Steps in order: schema validation → OUT_OF_CORPUS → S3c integrity gate
+    (shared read-side helper; the fix arm may pass a healed intent through as
+    an ordinary report — base_version is NOT checked on that branch, the
+    document already moved on; the arm activates ONLY for in-process calls,
+    ``changelog is None``: the CLI's explicit resolved changelog keeps prepare
+    on the plain integrity refusal there) → INDEX_STALE cache gate → doc
+    resolution
+    (PARSE_ERROR of the target file first) → base_version check → per-op
+    target resolution + precondition re-check + review check → report assembly
+    with the target-document-only audit plus UNCOMMITTED_DRIFT advisories.
+    NEVER writes.
     """
     # Step 1. Intent schema: any violation -> MALFORMED_INTENT naming the first
     # violated rule path. validate_intent never rejects annotation_reviewed=false
@@ -156,19 +246,57 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
             )
 
     # Step 2. Scan corpus; nonexistent root keeps OUT_OF_CORPUS priority, then
-    # the cache gate runs exactly like the read operations.
+    # the S3c integrity gate (after OUT_OF_CORPUS, BEFORE INDEX_STALE — a
+    # broken history outranks a stale cache), then the cache gate exactly like
+    # the read operations. ``heal_mode`` marks an intent that is itself the
+    # documented fix arm of the crash state (see _prepare_fix_arm_env).
     scan = scan_corpus(root, corpus)
     if scan.out_of_corpus_error is not None:
         return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
-    stale = _check_freshness(root, corpus)
-    if stale is not None:
-        return stale
+
+    cl_path = _default_changelog_path(root, corpus) if changelog is None else changelog
+
+    def _drift_rel_paths(target_rel):
+        """Rel paths of the S3c drift probe: target document (when resolved)
+        plus the per-corpus changelog."""
+        rels = []
+        if target_rel is not None:
+            rels.append(target_rel)
+        try:
+            rels.append(os.path.relpath(cl_path, root).replace(os.sep, "/"))
+        except ValueError:  # pragma: no cover — different drives (Windows)
+            pass
+        return rels
 
     # The S1c class map / foreign roots feed the advisory findings ONLY (step
     # 9); a malformed map entry is an envelope error like in every read op.
     mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
     if mapping is None:
         return _invalid_class_map_envelope(root, corpus, foreign_or_error["message"])
+
+    # Integrity gate (S3c): the SHARED read-side helper — imported from
+    # :mod:`docassist.read`, never duplicated. When the history is broken and
+    # THIS very intent meets every fix-arm condition (post-apply stamp naming
+    # it + missing record + fresh op hashes), prepare answers the ordinary
+    # ok=true report instead of INCONSISTENT; anything else refuses normally.
+    # The fix arm activates ONLY for in-process callers (``changelog is None``):
+    # the CLI always resolves an EXPLICIT changelog path (cli.py defaults it),
+    # and there prepare must refuse with the integrity envelope — the crash
+    # recovery flows through ``apply``'s own fix branch instead (target-task
+    # §CLI: "prepare exits 1 INCONSISTENT" over a broken tree).
+    integrity = _check_integrity(root, corpus, scan, changelog=cl_path)
+    heal_mode = False
+    if integrity is not None:
+        if changelog is None:
+            healed_env = _prepare_fix_arm_env(
+                root, corpus, intent, scan, cl_path, mapping, foreign_or_error)
+            if healed_env is not None:
+                return healed_env
+        return integrity
+
+    stale = _check_freshness(root, corpus)
+    if stale is not None:
+        return stale
 
     # Step 3./decision 4. Resolve doc_id to exactly ONE live document. A
     # malformed metadata line in the target file kills its @id, so a PARSE_ERROR
@@ -215,9 +343,12 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
     assert doc is not None  # narrowed above
 
     # Step 4. base_version must equal the current document counter string
-    # (D-S3-4/A: absent version counts as "0").
+    # (D-S3-4/A: absent version counts as "0"). The fix arm EXEMPTS this check
+    # only when ``_prepare_fix_arm_env`` already PROVED this exact intent can
+    # heal the crash state; every other tree keeps the unconditional refusal
+    # (the tests pin prepare refusing bv="99" on an unversioned document).
     current_version = doc.version if doc.version not in (None, "") else "0"
-    if intent["base_version"] != current_version:
+    if not heal_mode and intent["base_version"] != current_version:
         return _error_envelope(
             root, corpus, "STALE_PRECONDITION",
             f"base_version '{intent['base_version']}' does not match the current "
@@ -228,7 +359,7 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
     # Steps 5–6 (+ MULTI_DOC): resolve every op target inside THIS document.
     elements: list[dict] = []
     preconditions: list[dict] = []
-    summary_lines: list[str] = []
+    op_targets: list[tuple[str, object]] = []
     for op in intent["ops"]:
         target = op["target"]
         identifier = target.get("element_id") or target.get("parent_id")
@@ -273,7 +404,7 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
                  "paragraph_ordinal": target["paragraph_ordinal"],
                  "precondition_hash": actual}
             )
-        summary_lines.append(_summary_line(op, element))
+        op_targets.append((identifier, element))
 
     # Step 7/8. Change report + deterministic intent digest over the RECOMPUTED
     # preimages (same inputs -> same digest; the mint op hashes its parent too).
@@ -289,8 +420,12 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
         rel_path, owning_result, corpus, mapping, scan, foreign_or_error
     )
     findings = list(owning_result.findings) + extra
-    audit_entries = [_audit_entry(f) for f in findings]
-    unaddressed = sorted({f.code for f in findings if f.severity == "advisory"})
+    # S3c UNCOMMITTED_DRIFT advisories (D-S3-6=A): write path ONLY, never
+    # blocking — appended after the document-scoped findings.
+    drift_entries = _uncommitted_drift_findings(root, _drift_rel_paths(rel_path))
+    audit_entries = [_audit_entry(f) for f in findings] + drift_entries
+    unaddressed = sorted({f.code for f in findings if f.severity == "advisory"}
+                         | {e["code"] for e in drift_entries})
 
     report = {
         "report_id": mint_report_id(),
@@ -299,7 +434,7 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
         "doc_version_before": current_version,
         "doc_version_after": str(int(current_version) + 1),
         "elements": elements,
-        "summary_lines": summary_lines[:SUMMARY_LINE_CAP],
+        "summary_lines": _prepare_summary_lines(intent, op_targets, heal_mode),
         "audit": {"findings": audit_entries, "unaddressed": unaddressed},
         "preconditions": preconditions,
         "intent_digest": digest,
@@ -312,6 +447,206 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
         "report": report,
         "audit": audit_entries,
     }
+
+
+# ---------------------------------------------------------------------------
+# Slice S3c: fix-arm helpers (prepare pass-through + apply completion branch)
+# ---------------------------------------------------------------------------
+
+
+def _changelog_head_has_intent(cl_path: str, intent_id: str) -> bool:
+    """True when the changelog HEAD record line already names *intent_id*.
+
+    Reuses the read-side head parser (:func:`docassist.read._changelog_head_state`):
+    the LAST non-empty markdown record line under the H1. Any file/parse state
+    without such a line counts as "no record" — exactly what the integrity gate
+    flags, so this is its inverse predicate for one intent.
+    """
+    from .read import _changelog_head_is_consistent, _changelog_head_state
+
+    _exists, _records, head = _changelog_head_state(cl_path)
+    return _changelog_head_is_consistent(head, intent_id)
+
+
+def _fix_arm_record_digest(root: str, corpus: str, intent: dict, digest: str) -> str | None:
+    """The 64-hex digest the healed record must carry; None when nothing heals.
+
+    The gate-7 formulation mirrored in-process: intent as delivered + the op's
+    DECLARED precondition hashes keyed by resolved identity (identical to what
+    ``_apply_checked`` recomputes at gate 7 — so the returned value IS the
+    verified digest whenever the caller checked it). A refusal-shaped return
+    (not even a guess) keeps every non-healing tree on the normal gates.
+    """
+    scan = scan_corpus(root, corpus)
+    if scan.out_of_corpus_error is not None:
+        return None
+    doc_id = intent["doc_id"]
+    matches = [(rel, result) for rel, result in scan.documents
+               if result.document is not None and result.document.id == doc_id]
+    if len(matches) != 1:
+        return None  # zero or ambiguous document match: never heal silently
+    preimages: list[dict] = []
+    for op in intent["ops"]:
+        target = op["target"]
+        identifier = target.get("element_id") or target.get("parent_id")
+        try:
+            element, _owner_rel = _resolve_target_in_scan(scan, identifier)
+        except _GateError:
+            return None  # unresolvable/ambiguous op token: no heal candidate
+        entry: dict = {"hash": op["precondition_hash"]}
+        if "element_id" in target:
+            entry["element_id"] = element.id
+        else:
+            entry["parent_id"] = element.id
+            entry["paragraph_ordinal"] = target["paragraph_ordinal"]
+        preimages.append(entry)
+    fresh = intent_digest(intent, preimages)
+    return fresh if fresh == digest else None
+
+
+def _crash_fix_verdict(doc, intent: dict, scan, cl_path: str):
+    """Fix-arm discriminator verdict ``(heal_mode, current_version)``.
+
+    Heal mode iff ALL of (orchestrator canon B2/B3):
+
+    1. the intent targets document *doc* (by doc_id),
+    2. *doc* is stamped EXACTLY with this intent's id
+       (``@changelog == "applied <intent_id>"``, read.py stamp logic),
+    3. the changelog carries NO record of this intent (head lacks the needle),
+    4. *doc*'s version really moved on (not None/""/"0"),
+    5. every op target resolves to ONE element owned by the intent's document
+       (freshness of the declared precondition hashes is NOT checked here: an
+       UNRESOLVABLE token must outrank the plain integrity refusal, so the
+       callers refuse it with their own resolve-family code instead — see
+       ``_prepare_fix_arm_env`` / apply's ``_fix_arm_verdict``; a hash mismatch
+       then falls out as STALE_PRECONDITION downstream).
+
+    ALREADY_APPLIED precedence: condition 3 false => never a fix (the plain
+    second apply stays ALREADY_APPLIED). When healing, base_version is NOT
+    consulted anywhere — the document already moved on.
+    """
+    current_version = doc.version if doc.version not in (None, "") else "0"
+    intent_id = intent["intent_id"]
+    if doc.id != intent["doc_id"]:
+        return False, current_version
+    if _extract_applied_intent_id(doc.changelog) != intent_id:
+        return False, current_version
+    if current_version in ("0",):
+        return False, current_version
+    if _changelog_head_has_intent(cl_path, intent_id):
+        return False, current_version
+    for op in intent["ops"]:
+        target = op["target"]
+        identifier = target.get("element_id") or target.get("parent_id")
+        resolution = _resolve_within(scan.by_id, scan.alias_map, identifier)
+        if isinstance(resolution[0], str):
+            # Unresolvable/ambiguous token: still a heal CANDIDATE (conditions
+            # 1-4 hold); the caller refuses with the resolve-family envelope.
+            return True, current_version
+        owning_doc_id = _owner_doc_id(scan, resolution[1])
+        if owning_doc_id not in (None, intent["doc_id"]):
+            return False, current_version
+    return True, current_version
+
+
+def _prepare_fix_arm_env(root: str, corpus: str, intent: dict, scan,
+                         cl_path: str, mapping, foreign_or_error):
+    """Ordinary prepare ok=true report over a healable crash state, or a
+    refusal envelope; None when this is simply not a heal candidate.
+
+    Conditions are the full :func:`_crash_fix_verdict` five (never-applied
+    stamped trees fail condition 4 and stay INCONSISTENT refusals). base_version
+    is NEVER compared on this branch; the report shape is unchanged except that
+    ``summary_lines`` describe the recorded (already-landed) work instead of a
+    hypothetical next bump. Once the arm IS active, its op targets are still
+    resolved: an UNRESOLVABLE token refuses with ID_UNRESOLVED naming it (the
+    verdict's fresh-hash proof could never have passed anyway), never the plain
+    integrity refusal — mirrors apply's ``_fix_arm_verdict`` discipline.
+    """
+    doc_id = intent["doc_id"]
+    matches = [(rel, result) for rel, result in scan.documents
+               if result.document is not None and result.document.id == doc_id]
+    if len(matches) != 1:
+        return None
+    rel_path, owning_result = matches[0]
+    doc = owning_result.document
+    assert doc is not None
+    heal_mode, current_version = _crash_fix_verdict(doc, intent, scan, cl_path)
+    if not heal_mode:
+        return None
+
+    elements: list[dict] = []
+    preconditions: list[dict] = []
+    op_targets: list[tuple[str, object]] = []
+    for op in intent["ops"]:
+        target = op["target"]
+        identifier = target.get("element_id") or target.get("parent_id")
+        resolution = _resolve_within(scan.by_id, scan.alias_map, identifier)
+        if isinstance(resolution[0], str):
+            code, message = resolution[0], resolution[1]
+            candidates = resolution[2] if len(resolution) > 2 else None
+            return _error_envelope(root, corpus, code, message, candidates)
+        element, owner_rel = resolution
+        elements.append(_element_entry(op, element))
+        if "element_id" in target:
+            preconditions.append(
+                {"element_id": element.id, "precondition_hash": op["precondition_hash"]})
+        else:
+            preconditions.append(
+                {"parent_id": element.id,
+                 "paragraph_ordinal": target["paragraph_ordinal"],
+                 "precondition_hash": op["precondition_hash"]})
+        op_targets.append((identifier, element))
+
+    recomputed = [{"element_id": p["element_id"], "hash": p["precondition_hash"]}
+                  if "element_id" in p else
+                  {"parent_id": p["parent_id"], "hash": p["precondition_hash"]}
+                  for p in preconditions]
+    digest = intent_digest(intent, recomputed)
+
+    extra = _reference_findings_with_dupes_for_doc(
+        rel_path, owning_result, corpus, mapping, scan, foreign_or_error
+    )
+    findings = list(owning_result.findings) + extra
+    drift_entries = _uncommitted_drift_findings(root, [
+        rel_path] + ([os.path.relpath(cl_path, root).replace(os.sep, "/")]
+                     if os.path.relpath(cl_path, root) and not \
+                        os.path.relpath(cl_path, root).startswith("..") else []))
+    audit_entries = [_audit_entry(f) for f in findings] + drift_entries
+    unaddressed = sorted({f.code for f in findings if f.severity == "advisory"}
+                         | {e["code"] for e in drift_entries})
+
+    report = {
+        "report_id": mint_report_id(),
+        "corpus": corpus,
+        "doc_id": doc_id,
+        "doc_version_before": current_version,
+        "doc_version_after": current_version,
+        "elements": elements,
+        "summary_lines": _prepare_summary_lines(intent, op_targets, True),
+        "audit": {"findings": audit_entries, "unaddressed": unaddressed},
+        "preconditions": preconditions,
+        "intent_digest": digest,
+        "status": "prepared",
+    }
+    return {
+        "ok": True,
+        "corpus": {"label": corpus, "root": root},
+        "index": {"status": "fresh"},
+        "report": report,
+        "audit": audit_entries,
+    }
+
+
+def _prepare_summary_lines(intent: dict, op_targets: list, heal_mode: bool) -> list[str]:
+    """Summary lines of a prepared report (cap SUMMARY_LINE_CAP).
+
+    Heal mode restates the ops in the PAST tense — the change they describe
+    already landed on the stamped document; only the record was lost.
+    """
+    builder = _summary_line_applied if heal_mode else _summary_line
+    return [builder(op, element) for (_identifier, element), op
+            in zip(op_targets, intent["ops"])][:SUMMARY_LINE_CAP]
 
 
 # ---------------------------------------------------------------------------
@@ -704,10 +1039,78 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
                 "review before applying",
             )
 
-    # Gate 3+4: corpus scope, then the index-cache gate (same helper reads use).
+    # Gate 3+4: corpus scope, then the SHARED S3c integrity gate (after
+    # OUT_OF_CORPUS, BEFORE INDEX_STALE — same helper the reads use, imported
+    # not duplicated), then the cache gate. The fix arm bypasses BOTH gates on
+    # a healable crash state: ALREADY_APPLIED (record present) never fires
+    # there by construction, and a fresh post-apply tree cannot carry a stale
+    # cache when this intent's own hashes match its bytes.
     scan = scan_corpus(root, corpus)
     if scan.out_of_corpus_error is not None:
         raise _GateError("OUT_OF_CORPUS", scan.out_of_corpus_error)
+    cl_path = _default_changelog_path(root, corpus) if changelog is None else changelog
+
+    def _drift_rel_paths(target_rel):
+        """Rel paths of the S3c drift probe: target document (when resolved)
+        plus the per-corpus changelog."""
+        rels = []
+        if target_rel is not None:
+            rels.append(target_rel)
+        try:
+            rels.append(os.path.relpath(cl_path, root).replace(os.sep, "/"))
+        except ValueError:  # pragma: no cover — different drives (Windows)
+            pass
+        return rels
+
+    def _fix_arm_verdict():
+        """``(heal_mode, current_version)`` for THIS intent over the scan.
+
+        Resolves doc_id first so AMBIGUOUS stays an envelope error instead of
+        silently choosing one candidate to heal; conditions are the five of
+        :func:`_crash_fix_verdict` (B2/B3 canon). An unresolvable op token
+        refuses with ID_UNRESOLVED naming it — the fix branch still validates
+        op targets even though base_version goes unchecked.
+        """
+        doc_matches = [(rel, result) for rel, result in scan.documents
+                       if result.document is not None
+                       and result.document.id == intent["doc_id"]]
+        if len(doc_matches) > 1:
+            host = _pick_host_document(scan, doc_matches, intent["ops"])
+            if host is None:
+                raise _GateError(
+                    "AMBIGUOUS",
+                    f"Identifier '{intent['doc_id']}' resolves to more than one "
+                    f"document under root '{root}'; pick one candidate explicitly",
+                    candidates=[rel for rel, _ in sorted(doc_matches)],
+                )
+            doc_pair = host
+        elif doc_matches:
+            doc_pair = doc_matches[0]
+        else:
+            doc_pair = None
+        if doc_pair is None:
+            return False, "0"
+        doc = doc_pair[1].document
+        assert doc is not None
+        heal_mode, current_version = _crash_fix_verdict(doc, intent, scan, cl_path)
+        if heal_mode:
+            for op in intent["ops"]:
+                identifier = (op["target"].get("element_id")
+                              or op["target"].get("parent_id"))
+                resolution = _resolve_within(
+                    scan.by_id, scan.alias_map, identifier)
+                if isinstance(resolution[0], str):
+                    code, message = resolution[0], resolution[1]
+                    raise _GateError(code, message,
+                                     resolution[2] if len(resolution) > 2 else None)
+        return heal_mode, current_version
+
+    integrity = _check_integrity(root, corpus, scan, changelog=cl_path)
+    heal_mode = False
+    if integrity is not None:
+        heal_mode, _ = _fix_arm_verdict()
+        if not heal_mode:
+            raise _GateError("INCONSISTENT", integrity["error"]["message"])
     stale = _check_freshness(root, corpus)
     if stale is not None:
         code = stale["error"]["code"]
@@ -717,7 +1120,8 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
     if mapping is None:
         raise _GateError("CLASS_MAP_INVALID", foreign_or_error["message"])
 
-    # Gate 5: doc resolution — PARSE_ERROR first, then ID_UNRESOLVED.
+    # Gate 5: doc resolution — PARSE_ERROR first, then ID_UNRESOLVED (the
+    # fix-arm verdict above already refused AMBIGUOUS with candidates).
     doc_id = intent["doc_id"]
     matches = [(rel, result) for rel, result in scan.documents
                if result.document is not None and result.document.id == doc_id]
@@ -751,12 +1155,21 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
     doc = owning_result.document
     assert doc is not None
 
+    # The integrity gate + fix-arm discriminator (S3c): re-asked here so a
+    # plain tree runs the unchanged gate chain; on a healable crash state the
+    # verdict was already proven by ``_fix_arm_verdict``.
+    if not heal_mode:
+        current_version = doc.version if doc.version not in (None, "") else "0"
+    else:
+        _heal_mode, current_version = _crash_fix_verdict(doc, intent, scan, cl_path)
+
     # Gate 5: ALREADY_APPLIED (D-S3-5/A) — the durable changelog record wins
     # over everything below it, INCLUDING a now-stale base_version and any
     # digest state: re-applying an already-applied intent never writes. The
-    # scan looks for `intent <intent_id>` on markdown record lines only.
-    cl_path = changelog if changelog is not None \
-        else os.path.join(root, "CHANGELOGS", f"{corpus}.md")
+    # scan looks for `intent <intent_id>` on markdown record lines only. By
+    # construction the fix arm's condition 3 ("no record of this intent") can
+    # never coexist with a hit here, so a plain complete second apply always
+    # stays ALREADY_APPLIED and the fix path never shadows it.
     record_hits: list[str] = []
     needle = f"intent {intent['intent_id']}"
     if os.path.isfile(cl_path):
@@ -830,13 +1243,15 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
             "since prepare ran",
         )
 
-    # Gate 8: base_version — unconditional, exactly like prepare's step 4
-    # (the tests pin prepare refusing bv="99" on an unversioned document). It
-    # sits AFTER the digest gate so every intent-field mutation answers
-    # INTENT_MISMATCH; an already-applied intent whose document moved on
-    # answered ALREADY_APPLIED above — the durable record wins.
-    current_version = doc.version if doc.version not in (None, "") else "0"
-    if intent["base_version"] != current_version:
+    # Gate 8: base_version — unconditional on the normal branch, exactly like
+    # prepare's step 4 (the tests pin prepare refusing bv="99" on an
+    # unversioned document). It sits AFTER the digest gate so every intent-field
+    # mutation answers INTENT_MISMATCH; an already-applied intent whose document
+    # moved on answered ALREADY_APPLIED above — the durable record wins. The
+    # FIX branch EXEMPTS it entirely: the post-apply document already moved on,
+    # ``_crash_fix_verdict`` proved the crash state from the stamp + fresh op
+    # hashes instead (base_version "may or may not re-declare", target-task §fix).
+    if not heal_mode and intent["base_version"] != current_version:
         raise _GateError(
             "STALE_PRECONDITION",
             f"base_version '{intent['base_version']}' does not match the "
@@ -857,6 +1272,107 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
 
     # WRITE phase begins here; from now on every internal error must still
     # leave zero partial state (the only window is between the two renames).
+    applied_block: dict = {"changelog": os.path.relpath(cl_path, root).replace(os.sep, "/")}
+
+    if heal_mode:
+        # S3c fix path (idempotent completion): the document IS the post-apply
+        # artifact already — NO rewrite, NO version bump. ONE changelog record
+        # lands through the SAME atomic append helper (the file is created with
+        # its H1 header when absent); v_before == v_after == the CURRENT
+        # version because no bump happens on this branch; base_version went
+        # unchecked at gate 8 and op hashes were proven fresh by the arm's
+        # condition 5. Cache refresh follows D-S3-7 (ONLY when a cache existed
+        # before). Audit mirrors the normal apply branch plus the write-path
+        # UNCOMMITTED_DRIFT advisories.
+        elements_field = ",".join(
+            [(element.id if element is not None else "none")
+             for (_identifier, element) in op_targets])
+        summary_text = "; ".join(
+            [_one_line_summary(op, resolved_id)
+             for op, resolved_id in zip(intent["ops"],
+                                        [(_e.id or "none")
+                                         for (_i, _e) in op_targets])]
+        ) or "applied"
+        record = _changelog_record(intent["intent_id"], fresh_digest, doc_id,
+                                   current_version, current_version,
+                                   elements_field, summary_text)
+        _append_changelog(cl_path, corpus, record)
+
+        from .index import build_index_data, collect_files, write_index
+        from .read import _iter_elements
+        from .tree import parse_document
+
+        cache_existed = os.path.isfile(_cache_file(root))
+        cache_status = "absent"
+        if cache_existed:
+            files = collect_files(root)
+            entries: list[tuple[str, dict]] = []
+            for rel, file_digest in (files or {}).items():
+                full = os.path.join(root, *rel.split("/"))
+                try:
+                    with open(full, encoding="utf-8") as fh:
+                        text = fh.read()
+                except OSError:
+                    entries.append((rel, {"content_hash": file_digest,
+                                          "doc_id": None, "ids": [],
+                                          "replaces": []}))
+                    continue
+                parsed = parse_document(text, path=rel)
+                if parsed.document is None:
+                    entries.append((rel, {"content_hash": file_digest,
+                                          "doc_id": None, "ids": [],
+                                          "replaces": []}))
+                    continue
+                ids: list[str] = []
+                replaces: list[str] = []
+                for el in _iter_elements(parsed.document):
+                    if el.id is not None:
+                        ids.append(el.id)
+                    replaces.extend(el.replaces)
+                entries.append((rel, {"content_hash": file_digest,
+                                      "doc_id": parsed.document.id,
+                                      "ids": ids, "replaces": replaces}))
+            write_index(root, build_index_data(root, corpus, entries))
+            cache_status = "refreshed"
+
+        extra = _reference_findings_with_dupes_for_doc(
+            rel_path, owning_result, corpus, mapping, scan, foreign_or_error
+        )
+        findings = list(owning_result.findings) + extra
+        drift_entries = _uncommitted_drift_findings(root, _drift_rel_paths(rel_path))
+        audit_entries = [_audit_entry(f) for f in findings] + drift_entries
+        unaddressed = sorted({f.code for f in findings if f.severity == "advisory"}
+                             | {e["code"] for e in drift_entries})
+        report = {
+            "report_id": mint_report_id(),
+            "corpus": corpus,
+            "doc_id": doc_id,
+            "doc_version_before": current_version,
+            "doc_version_after": current_version,
+            "elements": elements,
+            "summary_lines": [
+                _summary_line_applied(op, element)
+                for (_identifier, element), op in zip(op_targets, intent["ops"])
+            ][:SUMMARY_LINE_CAP],
+            "audit": {"findings": audit_entries, "unaddressed": unaddressed},
+            "preconditions": preconditions,
+            "intent_digest": fresh_digest,
+            "status": "applied",
+        }
+        return {
+            "ok": True,
+            "corpus": {"label": corpus, "root": root},
+            "index": {"status": "fresh"},
+            "report": report,
+            "audit": audit_entries,
+            "applied": {
+                "changed": 0,
+                "changelog": os.path.relpath(cl_path, root).replace(os.sep, "/"),
+                "cache": cache_status,
+                "fix": "changelog-completed",
+            },
+        }
+
     target_full = os.path.join(root, *rel_path.split("/"))
     with open(target_full, encoding="utf-8") as fh:
         original_text = fh.read()
@@ -961,8 +1477,13 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
         rel_path, owning_post, corpus, mapping, post_scan, foreign_or_error
     )
     findings = list(owning_post.findings) + extra
-    audit_entries = [_audit_entry(f) for f in findings]
-    unaddressed = sorted({f.code for f in findings if f.severity == "advisory"})
+    # S3c UNCOMMITTED_DRIFT advisories (D-S3-6=A): write path ONLY, never
+    # blocking — appended after the document-scoped findings (the normal
+    # apply branch joins prepare's and the fix branch's probes here too).
+    drift_entries = _uncommitted_drift_findings(root, _drift_rel_paths(rel_path))
+    audit_entries = [_audit_entry(f) for f in findings] + drift_entries
+    unaddressed = sorted({f.code for f in findings if f.severity == "advisory"}
+                         | {e["code"] for e in drift_entries})
 
     report = {
         "report_id": mint_report_id(),
