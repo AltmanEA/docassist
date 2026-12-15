@@ -13,6 +13,7 @@
 
 ## Implementation: Documentation Assistant
 
+- [x] Distribution packaging + host install guide (operator task 2026-12-15): `pyproject.toml` (zero-deps wheel, console script, dynamic version), CLI `--version`, `docassist/INSTALL.md` (wheel install, runtime files, `.gitignore`, class map, transport, framework-audit boundary)
 - [x] Annul the first implementation-design session (`sessions/sess-impl-design/ANNULLED.md`)
 - [x] Prepare the launch prompt for the principles consilium (`sessions/sess-impl-principles/launch-prompt.md`)
 - [x] Principles consilium: run `sess-impl-principles` (consensus in `sessions/sess-impl-principles/consensus-doc.md`)

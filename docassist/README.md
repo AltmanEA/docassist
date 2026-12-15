@@ -1,5 +1,9 @@
 # docassist — operator call contract
 
+Installation into a host project (wheel, venv, runtime files, `.gitignore`,
+class map) is documented in [`INSTALL.md`](INSTALL.md); this file is the
+call contract only.
+
 The documentation assistant (`docassist`) is the write layer of the Council
 documentation model. It implements exactly two write-path operations,
 `prepare` and `apply`, over an **element-intent** — a structured change

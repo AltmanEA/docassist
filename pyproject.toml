@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "docassist"
+description = "Documentation assistant: element-addressed read and write operations over a governed documentation corpus."
+readme = "docassist/README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Council project" }]
+keywords = ["documentation", "corpus", "council"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Documentation",
+    "Topic :: Software Development :: Documentation",
+]
+# Pure standard library: no runtime dependencies (Maximum simplicity).
+dependencies = []
+dynamic = ["version"]
+
+[project.scripts]
+docassist = "docassist.cli:main"
+
+[tool.setuptools]
+packages = ["docassist"]
+
+[tool.setuptools.dynamic]
+version = { attr = "docassist.__version__" }
