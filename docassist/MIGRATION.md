@@ -134,11 +134,16 @@ On success the operator decides; no new approval gate is introduced:
 - the old corpus is moved to an archive path, retained for `git revert`
   rollback;
 - the framework corpus under `.council/` (if the host also runs the Council
-  framework) is **not** part of the pilot and **not** migrated here — operator
-  decision 2026-12-15. The pilot (polygon, baseline, cutover) runs against a
-  host/polygon corpus only; the framework corpus stays on its own framework
-  rules throughout. A future migration of the framework corpus would be its
-  own separate decision, not implied by this one.
+  framework) is **not** migrated here — operator decision 2026-12-15,
+  revised the same day. The pilot (polygon, baseline, cutover) never writes
+  to a live framework tree (`draft/`, `docs/`, or an operational workspace):
+  they stay on their own framework rules throughout. Per the revision, the
+  framework corpus MAY serve as read-only **source material** for the
+  polygon copy: take a snapshot at a fixed pin (a recorded commit sha),
+  migrate only that snapshot in the staging area, and mark the staging tree
+  non-normative (gitignored, clearly labeled) so no reader mistakes it for
+  authority. A future migration of a live framework corpus remains its own
+  separate decision, not implied by this one.
 
 Rollback at any point before the cutover commit is `git checkout` of the
 staging area (nothing live changed). After cutover, rollback is `git revert`

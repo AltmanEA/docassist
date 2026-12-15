@@ -7,7 +7,7 @@
 - [x] Revision of `docs/spec/project-concept/index.md` to 0.2.0 (commit `cf8adfd`)
 - [x] Council review of v0.2.0 (6 roles, 1 discussion round; consensus in `sessions/sess-concept-review-2/`)
 - [x] Apply review-2 text edits to project-concept (0.3.0)
-- [x] Operator decision (2026-12-15): the `.council/` framework corpus does not participate in the pilot — polygon/baseline/cutover run against a host/polygon corpus only; the framework corpus stays on its own framework rules (recorded in `docassist/MIGRATION.md` Phase 5)
+- [x] Operator decision (2026-12-15, revised same day): the `.council/` framework corpus does not participate in the pilot — polygon/baseline/cutover run against a host/polygon corpus only; the framework corpus stays on its own framework rules. **Revision (variant A):** the framework corpus IS allowed as read-only *source material* for the polygon copy (snapshot at a fixed pin, staging outside the live tree, marked non-normative); live framework trees (`council-dev/draft/`, `council-dev/docs/`, `../council/`) still never participate and are never migrated (recorded in `docassist/MIGRATION.md` Phase 5)
 - [ ] Test polygon: copy of the real corpus plus stress cases
 - [ ] Baseline measurement and pilot thresholds (concept §11)
 - [ ] Atomic cutover, or rollback to the old system
