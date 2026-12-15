@@ -102,3 +102,25 @@ changelog record is appended (`applied.fix == "changelog-completed"`, base
 version deliberately unchecked because the document already moved on), and
 `changed_paths` lists just the changelog. Recovery is idempotent by design —
 no manual reconciliation is ever needed.
+
+## Move manifest: cross-corpus move and its changed_paths convention
+
+Slice S4b adds `docassist move --root SRC --corpus L1 --doc D-... --to-root DST
+--to-corpus L2 [--to-path REL] [--changelog P] [--to-changelog P]`. Because a
+move is the only TWO-ROOT operation, its success envelope carries `changed_paths`
+as an OBJECT keyed by corpus label — not the flat list apply uses. Each side's
+value lists paths RELATIVE TO ITS OWN ROOT: `[<doc rel>, <changelog rel>]`, with
+the refreshed cache rel `.docassist/index.json` appended on a side ONLY when
+that root already had an index cache before the move (absent caches are never
+created). The caller commits each side in its own repository; docassist itself
+never commits (D-S4-3/A).
+
+The write order is W1 destination document → W2 target changelog record →
+W3 source removal → W4 source changelog record, each individually atomic. An
+identical re-run after any mid-sequence crash CONVERGES instead of colliding:
+both records skip when the changelog already carries this move's digest marker,
+and the source removal is a no-op when the file is gone. A destination file
+byte-identical to the moving document is treated as that crash state and
+overwritten through the converge rule; MOVE_COLLISION fires only for a
+DIFFERENT live document holding the same ID or a NON-IDENTICAL occupant at the
+destination path — refusals always write nothing anywhere.

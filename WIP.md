@@ -37,7 +37,7 @@
   - [ ] S4: Council/Worker call contract, approval digest, transport commit, cross-corpus move, split/merge
     Operator decisions (2026-12-15): D-S4-1=A (move = separate CLI command, operator operation not agent intent), D-S4-2=A (document split/merge = CLI commands; element-level split/merge stays intent-ops from S3), D-S4-3=A (transport commit: docassist never commits; reports carry `changed_paths` manifest; call contract documented in prose), extra code approved: MOVE_COLLISION (move target collision refusal)
    - [x] S4a: transport contract — `changed_paths` on prepare/apply/heal envelopes (heal arm excludes doc path), `docassist/README.md` call contract — 395 tests green; run `sessions/sess-build-s4/impl-run-2026-12-15T10-15-1/`
-   - [ ] S4b: `move` — cross-corpus document move, both changelogs, MOVE_COLLISION, idempotent crash recovery — plan `sessions/sess-build-s4/target-task-s4b.md`
+   - [x] S4b: `move` — cross-corpus document move, both changelogs, MOVE_COLLISION, idempotent crash recovery — 411 tests green; `docassist/move.py`; run `sessions/sess-build-s4/impl-run-2026-12-15T10-40-1/`
    - [ ] S4c: `split`/`merge` — document-level with `@replaces` aliases, changelog records, SPLIT resolve acceptance
 
 ## Archived

@@ -10,6 +10,9 @@ Usage:
     python3 -m docassist reindex  --root DIR --corpus LABEL
     python3 -m docassist mint     --root DIR --corpus LABEL --kind doc|element [--count N]
     python3 -m docassist prepare  --root DIR --corpus LABEL --intent FILE [flags]
+    python3 -m docassist move     --root SRC --corpus L1 --doc ID --to-root DST
+                                 --to-corpus L2 [--to-path REL] [--changelog P]
+                                 [--to-changelog P]
 
 where ``[flags]`` are the repeated slice-S1c options ``--class-map
 PREFIX=CLASS`` and ``--corpus-root LABEL=PATH`` on every subcommand. With no
@@ -34,6 +37,15 @@ JSON or not a JSON object yields the ``MALFORMED_INTENT`` envelope with exit
 optional ``--changelog PATH`` names the exempt per-corpus document of
 D-S3-1/A (default ``<root>/CHANGELOGS/<corpus>.md``); S3a accepts it without
 acting on it. ``prepare`` writes NOTHING anywhere.
+
+Slice S4b subcommand: ``move`` relocates ONE document between two corpora —
+explicit operator operation (D-S4-1/A), no digest flow (peer of ``reindex``/
+``mint``). Source and destination roots must differ with distinct labels
+(``CORPUS_MISMATCH`` otherwise); refusals write nothing anywhere; re-running
+the identical move after a crash converges to exactly one record per
+changelog (see :mod:`docassist.move`). ``changed_paths`` in its envelope is
+an OBJECT keyed by corpus label with rel paths relative to their own roots —
+the caller's commit manifest (D-S4-3/A); docassist itself never commits.
 
 Prints the response envelope as JSON (indent=2, ensure_ascii=False) to
 stdout. Exit codes: 0 when the envelope ok is true, 1 when it is false,
@@ -186,6 +198,40 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_s1c_flags(apply_p)
 
+    move_p = sub.add_parser(
+        "move",
+        help="Move one document between two corpora (ID and bytes preserved).",
+    )
+    move_p.add_argument("--root", required=True, help="Source corpus root.")
+    move_p.add_argument("--corpus", required=True, help="Source corpus label.")
+    move_p.add_argument("--doc", required=True, help="Document identifier (D-...).")
+    move_p.add_argument("--to-root", required=True, help="Destination corpus root.")
+    move_p.add_argument(
+        "--to-corpus", required=True, help="Destination corpus label."
+    )
+    move_p.add_argument(
+        "--to-path", default=None, metavar="REL",
+        help=(
+            "Relative destination path inside --to-root; defaults to the same "
+            "relative path as under --root. Escaping the destination root is "
+            "refused OUT_OF_CORPUS."
+        ),
+    )
+    move_p.add_argument(
+        "--changelog", default=None, metavar="PATH",
+        help=(
+            "Source-changelog document (moved-out record); defaults to "
+            "<root>/CHANGELOGS/<corpus>.md."
+        ),
+    )
+    move_p.add_argument(
+        "--to-changelog", default=None, metavar="PATH",
+        help=(
+            "Destination-changelog document (moved-in record); defaults to "
+            "<to-root>/CHANGELOGS/<to-corpus>.md."
+        ),
+    )
+
     return parser
 
 
@@ -301,6 +347,23 @@ def _apply_envelope(args: argparse.Namespace) -> dict:
                  changelog=changelog)
 
 
+def _move_envelope(args: argparse.Namespace) -> dict:
+    """Delegate to :func:`docassist.move.move_document` (slice S4b).
+
+    Same CLI contract as apply/prepare: missing/bogus FLAGS stay argparse
+    usage errors (exit 2); every operational refusal rides the shared main()
+    rule — error envelope on stdout, exit 1. The changelog paths default per
+    D-S3-1/A relative to their own roots inside move.py itself.
+    """
+    from .move import move_document
+
+    return move_document(
+        args.root, args.corpus, args.doc, args.to_root, args.to_corpus,
+        to_path=args.to_path, changelog=args.changelog,
+        to_changelog=args.to_changelog,
+    )
+
+
 def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
     if args.command == "reindex":
         return reindex(args.root, args.corpus)
@@ -314,6 +377,8 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
         return _prepare_envelope(args)
     if args.command == "apply":
         return _apply_envelope(args)
+    if args.command == "move":
+        return _move_envelope(args)
 
     # Defaults only when zero --class-map flags were passed; never merged.
     class_map = args.class_map if args.class_map else DEFAULT_CLASS_MAP

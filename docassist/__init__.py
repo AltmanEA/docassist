@@ -19,10 +19,13 @@ Public API:
   NOTHING anywhere);
 - :func:`apply` — apply a digest-verified element-intent as ONE atomic write
   to the target document plus its changelog record (slice S3b);
+- :func:`move_document` — move one document between two corpora, byte- and ID-
+  preserving, with one changelog record on each side (slice S4b; never commits);
 - :func:`is_valid_id` — D1-A identifier format check.
 """
 
 from .metadata import is_valid_id
+from .move import move_document
 from .read import list_documents, open_element, outline, reindex, resolve
 from .tree import Element, Finding, ParseResult, parse_document
 from .write import apply, prepare
@@ -37,6 +40,7 @@ __all__ = [
     "apply",
     "is_valid_id",
     "list_documents",
+    "move_document",
     "open_element",
     "outline",
     "parse_document",
