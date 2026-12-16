@@ -10,7 +10,9 @@
 - [x] Operator decision (2026-12-15, revised same day): the `.council/` framework corpus does not participate in the pilot — polygon/baseline/cutover run against a host/polygon corpus only; the framework corpus stays on its own framework rules. **Revision (variant A):** the framework corpus IS allowed as read-only *source material* for the polygon copy (snapshot at a fixed pin, staging outside the live tree, marked non-normative); live framework trees (`council-dev/draft/`, `council-dev/docs/`, `../council/`) still never participate and are never migrated (recorded in `docassist/MIGRATION.md` Phase 5)
 - [x] Test polygon: copy of the real corpus plus stress cases — snapshot of `council-dev/docs/spec/` at pin `f5cce93` (v3-dev, byte-identical git-archive extraction, 32 files) + 6 stress docs (deep tree w/ live refs, malformed dfn marks, dangling refs, oversized element, split candidate, merge pair) in `sessions/sess-docassist-pilot/polygon/` (gitignored, NON-NORMATIVE.md marker, docassist 0.1.0 from wheel in clean venv); provenance + audit runs in `sessions/sess-docassist-pilot/migration-log.jsonl` (pre-migration state: 409 MISSING_ID / 409 MISSING_ANNOTATION / 3 DEPTH_VIOLATION live-spec findings; stress cases add MALFORMED_MARKER×2, DANGLING_REFERENCE×2, TERM_WITHOUT_ENTRY×3 — all detected)
 - [x] Baseline measurement and pilot thresholds (concept §11) — **measured 2026-12-16** (`sessions/sess-docassist-pilot/BASELINE.md` + JSONs): read arm 8/8 correct, R7 whole-corpus audit 5.3× byte win (280KB→52KB), single-doc reads 5× LOSE until envelope compacting lands (defect-candidate #4); edit arm both pass — operator review surface 61–67 B/task vs whole-file diff, DANGLING 2→0 verified. Threshold proposal reviewed by operator → pilot declared NOT PASSED (see next row)
-- [ ] Pilot verdict: **NOT PASSED** (2026-12-16) — passed axes: correctness 8/8, review cost (61–67 B), audit/structural (R7 5.3×), scale; FAILED: single-doc read cost (~4.5× loss, root cause: full-corpus `list` envelope per task + `indent=2` + unprojected `open`). Follow-up consilium launched by prompt `sessions/sess-docassist-readcost/launch-prompt.md` (decisions D-RC-*: envelope format, locate-step cost, response projection, threshold contract, upkeep metric); re-measure `measure_read.py` and formal §12 verdict only after fixes land. DA-2 blocks the defect-axis re-measure
+- [ ] Pilot verdict: **NOT PASSED снят оператором 2026-12-16** — passed axes: correctness 8/8, review cost (61–67 B), audit/structural (R7 5.3×), scale; FAILED single-doc read (~4.5×) and structural (1.8×) **отозваны как артефакт нереалистичных задач** (operator decision, verbatim: «Оставляем один вывод — нужно пересмотреть пилот, оставить там реальные сценарии работы»): protocol charged full-corpus `list` per task, but a real agent routes via AGENTS.md/manifest → file header `@id` → in-prose ID links; `list` is only legitimate at cold start and whole-corpus questions. The `sess-docassist-readcost` consilium (root-cause analysis: audit array = 42 KB of 49 KB compact list) was dissolved by the operator as mis-scoped; its D-RC-1…7 proposals are unadopted candidates (records deleted 2026-12-16, launch-prompt retained). Superseded by pilot v2: launch prompt `sessions/sess-docassist-pilot2/launch-prompt.md` (task classes: known-route, link-follow, cold-start, corpus-wide; both-arm charging rules; thresholds set only AFTER re-measure; DA-2 closed as precondition); formal §12 verdict only after the new measurement
+- [ ] Pilot v2 protocol approved (`sessions/sess-docassist-pilot2/consensus-doc.md`, 2026-12-16, resolved: 6 roles, D-P2-1…9): operator approve/refuse pending (incl. router-constant variant choice D-P2-4, open §6 questions)
+- [ ] Pilot v2 re-measure (after approve) — see task below; formal §12 verdict only after it
 - [ ] Atomic cutover, or rollback to the old system
 
 ## Implementation: Documentation Assistant
@@ -64,5 +66,26 @@ Plan:
 2. Tests first (TDD): two documents applied sequentially in one corpus → all reads ok; crash-state per document still heals (`changelog-completed`); regression test for the original single-document crash recovery must stay green
 3. Implement in `read.py` (and `write.py` heal arm if the stamp format changes); no shipped corpora to migrate (confirm with operator)
 4. Re-run the pilot multi-doc scenario (`sessions/sess-docassist-pilot/measure_edit.py`) as acceptance; keep 479+ tests green; update S3c prose contract (spec `documenter-service` audit contract + INSTALL/README refusal descriptions) in the same changeset
+
+## Task: Fix defect DA-3 — polygon-governed contaminated by the prior edit arm
+
+Found by the pilot2 consilium 2026-12-16 (`sessions/sess-docassist-pilot2/review-reliability-p2.md` [critical] + `review-operations-p2.md` [high], corroborated by orchestrator grep): the controlled tree `sessions/sess-docassist-pilot/polygon-governed/` carries post-pilot residue — `@version: 1 | @changelog: applied pilot-E2-clean` on `stress/defects.md` line 2, the matching intent record in `CHANGELOGS/framework.md`, and a live `.docassist/index.json`. Re-measuring reads on this tree inherits post-edit state; once DA-2 is unfixed, any further apply flips every read to `INCONSISTENT` (reproducible). Fix is procedural, not code (pin `f5cce93` is never recreated): each series runs on a fresh byte-identical copy extracted into a new directory; original stays frozen; `.docassist/` removed in the copy before the series.
+
+Plan:
+1. Mark `polygon-governed/` read-only / frozen for measurement; document that reads run only on a fresh copy from pin `f5cce93` (extraction-to-new-dir ≠ recreating the pin — cleared in D-P2-6)
+2. Bake pre/post hash passport + `.docassist/` removal into `measure_read2.py` preconditions (refuse-to-start on mismatch)
+3. No product-code change; acceptance = re-measure run reports clean precondition snapshot
+
+## Task: Pilot v2 re-measure (read axis)
+
+Blocked on: operator approve of `sessions/sess-docassist-pilot2/consensus-doc.md` (D-P2-1…9); DA-2 closed (hard precondition; else only the read arm runs on a clean copy with no applies, edit arm deferred — D-P2-6); DA-1 desirable. Protocol owner: `consensus-doc.md` D-P2-* (not restated here).
+
+Plan:
+1. Operator approve/refuse each D-P2 decision; record router-constant variant (D-P2-4 a/b) and open-question calls (§6: `open`-docid K1 shortcut, live dual-agent correctness run, ~200-file scale probe, report language)
+2. Freeze gold anchors (≥2 per class К1–К4: prompt + file + element-id + verbatim quote + expected audit codes) into the consensus before the run; hash the frozen set (D-P2-2)
+3. Write `measure_read2.py` + runbook in `sessions/sess-docassist-pilot2/` (reuse `measure_read.py` harness; drop per-task `list` charge; fail-closed anchor precheck, determinism precheck, append-only results.jsonl, versioned JSON schema — D-P2-8); prose contracts (README/worker SKILL) synchronized in the same changeset if the call contract moves
+4. Run both arms on fresh copies from pin `f5cce93` (DA-3 procedure); record hashes/tool version
+5. Propose thresholds to operator as a separate post-run step (no pass/fail column in the script); threshold change only via a new session (D-P2-7)
+6. Formal §12 verdict bound to the new protocol; old baseline reported as historical conservative bound only (D-P2-9)
 
 ## Archived
