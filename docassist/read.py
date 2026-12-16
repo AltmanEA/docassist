@@ -127,8 +127,10 @@ def _check_freshness(root: str, corpus: str):
 
 #: Literal prefix of a document's ``@changelog`` metadata value that arms the
 #: integrity gate; everything else (legacy free strings, empty, missing) is
-#: inert. The token AFTER the prefix is the intent id the changelog must
-#: carry as its LAST record (S3c trigger condition).
+#: inert. The token AFTER the prefix is the intent id the changelog must carry
+#: as one of its markdown records anywhere under the H1 (S3c trigger condition;
+#: DA-2: not HEAD-only — after a later apply lands below, the head no longer
+#: names every stamped intent).
 APPLIED_CHANGELOG_PREFIX = "applied "
 
 _APPLIED_TOKEN_RE = re.compile(r"^(\S+)(?:\s|$)")
@@ -150,20 +152,21 @@ def _extract_applied_intent_id(value: Optional[str]) -> Optional[str]:
     return match.group(1)
 
 
-def _changelog_head_state(path: str) -> tuple[bool, bool, Optional[str]]:
-    """Read-only parse of the changelog HEAD of *path*.
+def _changelog_records(path: str) -> tuple[bool, bool, list[str]]:
+    """Read-only parse of ALL markdown record lines of *path*.
 
-    Returns ``(exists, has_records_under_h1, head_record_line)``. *head* is
-    the last non-empty line when at least one markdown record line
-    (``- intent ...`` form) exists under an H1 heading; it is None when the
-    file is absent, holds no H1 or carries no records under it. Strictly
-    read-only: never writes, never invokes external tools.
+    Returns ``(exists, has_records, records)`` where *records* lists EVERY
+    ``- intent ...`` record line under the first H1 heading in source order
+    (not only the tail). Empty *records* when the file is absent, holds no H1
+    or carries no records under it. Strictly read-only: never writes, never
+    invokes external tools. The DA-2 consistency predicate runs over this list,
+    mirroring the ALREADY_APPLIED whole-file scan on the write side.
     """
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
     except OSError:
-        return False, False, None
+        return False, False, []
     lines = text.splitlines()
     h1_seen = False
     records: list[str] = []
@@ -175,16 +178,18 @@ def _changelog_head_state(path: str) -> tuple[bool, bool, Optional[str]]:
             continue
         if _RECORD_LINE_RE.match(raw):
             records.append(raw.strip())
-    if not h1_seen or not records:
-        return True, False, None
-    return True, True, records[-1]
+    return True, bool(records), records
 
 
-def _changelog_head_is_consistent(head: Optional[str], intent_id: str) -> bool:
-    """Head record matches iff it contains the substring ``intent <id> ``."""
-    if head is None:
-        return False
-    return f"intent {intent_id} " in head
+def _changelog_records_are_consistent(records: list[str], intent_id: str) -> bool:
+    """True iff ANY record line contains the substring ``intent <id> ``.
+
+    Position-independent (DA-2): a record naming the stamped intent satisfies
+    consistency wherever it sits among the records under the H1. (The former
+    head-only view of this predicate false-refused every earlier-stamped
+    document once a newer record landed below it — defect DA-2.)
+    """
+    return any(f"intent {intent_id} " in line for line in records)
 
 
 def _integrity_error(scan, root: str, corpus: str, cl_path: str) -> Optional[dict]:
@@ -193,16 +198,18 @@ def _integrity_error(scan, root: str, corpus: str, cl_path: str) -> Optional[dic
 
     Trigger shape (EXACTLY, S3c): a scanned document whose @id resolves and
     whose metadata carries ``@changelog`` starting with the literal prefix
-    ``"applied "``; its intent id must then appear in the changelog HEAD as
-    ``intent <id> `` (substring). Documents without @id are never checked —
-    which also exempts the changelog document itself (its records live below
-    the H1 with no per-record metadata lines); other @changelog values never
-    trigger. Multiple inconsistent documents: the FIRST by scan order (sorted
-    relative posix path) is NAMED AS THE SUBJECT; every stamped mismatching
-    document id still appears in the message. The message names doc_id(s), the
-    expected intent id(s) and the word ``changelog``, plus what the changelog
-    head says (missing file / no records under the H1 / foreign head). Audit
-    stays [].
+    ``"applied "``; its intent id must then appear in the changelog as ``intent
+    <id> `` (substring) on ANY markdown record line under the H1 — position-
+    independent since DA-2 (a head-only check false-refused every earlier-
+    stamped document once a newer record landed below it). Documents without
+    @id are never checked — which also exempts the changelog document itself
+    (its records live below the H1 with no per-record metadata lines); other
+    @changelog values never trigger. Multiple inconsistent documents: the
+    FIRST by scan order (sorted relative posix path) is NAMED AS THE SUBJECT;
+    every stamped mismatching document id still appears in the message. The
+    message names doc_id(s), the expected intent id(s) and the word
+    ``changelog``, plus what the changelog holds (missing file / no records
+    under the H1 / records exist but none names the intent). Audit stays [].
     """
     hits: list[tuple[str, str, str]] = []  # (rel, doc_id, intent_id)
     reason: Optional[str] = None
@@ -215,8 +222,8 @@ def _integrity_error(scan, root: str, corpus: str, cl_path: str) -> Optional[dic
         intent_id = _extract_applied_intent_id(doc.changelog)
         if intent_id is None:
             continue  # legacy/empty/missing @changelog value: inert
-        exists, has_records, head = _changelog_head_state(cl_path)
-        if _changelog_head_is_consistent(head, intent_id):
+        exists, has_records, records = _changelog_records(cl_path)
+        if _changelog_records_are_consistent(records, intent_id):
             continue
         if not has_records:
             if not exists:
@@ -225,7 +232,8 @@ def _integrity_error(scan, root: str, corpus: str, cl_path: str) -> Optional[dic
                 cur_reason = ("the changelog file holds no records under its "
                               "H1")
         else:
-            cur_reason = f"the changelog head names different intents ({head!r})"
+            cur_reason = ("the changelog carries records but none of them "
+                          f"names '{intent_id}'")
         hits.append((rel, doc.id, intent_id))
         if reason is None:
             reason = cur_reason

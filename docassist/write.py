@@ -464,18 +464,20 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
 # ---------------------------------------------------------------------------
 
 
-def _changelog_head_has_intent(cl_path: str, intent_id: str) -> bool:
-    """True when the changelog HEAD record line already names *intent_id*.
+def _changelog_has_intent(cl_path: str, intent_id: str) -> bool:
+    """True when ANY markdown record line of the changelog already names
+    *intent_id*.
 
-    Reuses the read-side head parser (:func:`docassist.read._changelog_head_state`):
-    the LAST non-empty markdown record line under the H1. Any file/parse state
-    without such a line counts as "no record" — exactly what the integrity gate
-    flags, so this is its inverse predicate for one intent.
+    Reuses the read-side whole-file parser (:func:`docassist.read._changelog_records`):
+    every ``- intent ...`` record line under the H1, source order. Any file/parse
+    state without such a line counts as "no record" — exactly what the integrity
+    gate flags, so this is its inverse predicate for one intent. Position-
+    independent since DA-2: a record naming the intent ANYWHERE rules out a fix.
     """
-    from .read import _changelog_head_is_consistent, _changelog_head_state
+    from .read import _changelog_records, _changelog_records_are_consistent
 
-    _exists, _records, head = _changelog_head_state(cl_path)
-    return _changelog_head_is_consistent(head, intent_id)
+    _exists, _records, records = _changelog_records(cl_path)
+    return _changelog_records_are_consistent(records, intent_id)
 
 
 def _fix_arm_record_digest(root: str, corpus: str, intent: dict, digest: str) -> str | None:
@@ -522,7 +524,8 @@ def _crash_fix_verdict(doc, intent: dict, scan, cl_path: str):
     1. the intent targets document *doc* (by doc_id),
     2. *doc* is stamped EXACTLY with this intent's id
        (``@changelog == "applied <intent_id>"``, read.py stamp logic),
-    3. the changelog carries NO record of this intent (head lacks the needle),
+    3. the changelog carries NO record of this intent (no record anywhere — at
+       any position — names the needle; DA-2: not head-only),
     4. *doc*'s version really moved on (not None/""/"0"),
     5. every op target resolves to ONE element owned by the intent's document
        (freshness of the declared precondition hashes is NOT checked here: an
@@ -543,7 +546,7 @@ def _crash_fix_verdict(doc, intent: dict, scan, cl_path: str):
         return False, current_version
     if current_version in ("0",):
         return False, current_version
-    if _changelog_head_has_intent(cl_path, intent_id):
+    if _changelog_has_intent(cl_path, intent_id):
         return False, current_version
     for op in intent["ops"]:
         target = op["target"]

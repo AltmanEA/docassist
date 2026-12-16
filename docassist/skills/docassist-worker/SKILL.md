@@ -161,7 +161,7 @@ with weakened arguments; surface the refusal to the operator.
 | `INTENT_MISMATCH` | digest no longer matches intent + tree | re-run prepare, re-confirm, retry |
 | `STALE_PRECONDITION` | base_version or an op hash drifted | re-read, rebuild the intent |
 | `ANNOTATION_UNREVIEWED` | an annotation/label/mint op not reviewed | review the annotation, set the flag |
-| `INCONSISTENT` | integrity gate on the target | escalate; do not force |
+| `INCONSISTENT` | integrity gate: stamped intent has no record anywhere in the changelog | escalate; do not force |
 | `INDEX_STALE` | cache diverged from files | run `reindex`, retry the read |
 | `OUT_OF_CORPUS` / cross-corpus | id resolves outside the corpus | fix `--corpus-root` map or the reference |
 | `MALFORMED_INTENT` | intent fails schema | read the violation path in the message, fix |

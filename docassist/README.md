@@ -99,7 +99,8 @@ everything that ever landed.
 
 A window exists between the document rename and the changelog append: if the
 process dies there, the document is already stamped `@changelog: applied
-<intent_id>` while the changelog lacks the record. Re-applying the same
+<intent_id>` while the changelog carries NO record naming that intent at any
+position. Re-applying the same
 intent+digest detects exactly this state and HEALS it instead of refusing:
 the document rewrite and version bump are skipped, ONLY the missing
 changelog record is appended (`applied.fix == "changelog-completed"`, base
