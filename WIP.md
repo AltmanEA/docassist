@@ -84,8 +84,8 @@ Operator decision 2026-12-16: no threshold fixation; decide from raw numbers. La
 
 Plan:
 1. [x] Prepare launch prompt — done 2026-12-16
-2. [ ] Run `sess-docassist-pilot3` per its launch prompt: T1 reproduce run-1 byte-exact, T2 independent second executor (venv from wheel, runbook only), T3 three-series stability, T4 envelope-cost decomposition, T5 modelled quiet-corpus counterfactual (marked non-measurement), T6 scale curve, T7 defect list
-3. [ ] Deliver numbers-only REPORT.md; adoption decision taken by operator from the figures
+2. [x] Run `sess-docassist-pilot3` per its launch prompt: T1 reproduce run-1 byte-exact, T2 independent second executor (venv from wheel, runbook only), T3 three-series stability, T4 envelope-cost decomposition, T5 modelled quiet-corpus counterfactual (marked non-measurement), T6 scale curve, T7 defect list — done 2026-12-16: T1 3×40 rows byte-exact vs run-1; T2 independent venv/wheel executor all 40 correct=Y, bytes match after root-string normalization (+34 B/envelope, candidate P3-C1: `corpus.root` embeds CLI path); T3 zero spread; T4/T5 `decomposition.json` (`audit[]`=85.9% of `list` 49 222 B; quiet model К3/К4 → 6,9–9,1 KB, marked non-measurement); T6 curve 38→198 files (`runs/scale-2/`, 153.8 B/audit-entry, 187 B/doc, 198-point reproduces scale-1 283 KB); T7 candidates P3-C1..C3, no crashes, retries=0
+3. [x] Deliver numbers-only REPORT.md; adoption decision taken by operator from the figures — done 2026-12-16 (`REPORT.md`, no pass/fail/thresholds)
 4. [ ] Formal §12 verdict as a separate session afterwards
 
 ## Archived
