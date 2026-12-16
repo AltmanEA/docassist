@@ -72,11 +72,11 @@ Unblocked 2026-12-16: D-P2-1…9 + kickoff calls recorded (DA-2 closed same day;
 
 Plan:
 1. [x] Operator approve/refuse each D-P2 decision; record router-constant variant (D-P2-4 a/b) and open-question calls (§6: `open`-docid K1 shortcut, live dual-agent correctness run, ~200-file scale probe, report language) — done 2026-12-16, `consensus-doc.md` §8/§8.1
-2. Freeze gold anchors (≥2 per class К1–К4: prompt + file + element-id + verbatim quote + expected audit codes) into the consensus before the run; hash the frozen set (D-P2-2)
-3. Write `measure_read2.py` + runbook in `sessions/sess-docassist-pilot2/` (reuse `measure_read.py` harness; drop per-task `list` charge; fail-closed anchor precheck, determinism precheck, append-only results.jsonl, versioned JSON schema — D-P2-8); prose contracts (README/worker SKILL) synchronized in the same changeset if the call contract moves
-4. Run both arms on fresh copies from pin `f5cce93` (DA-3 procedure); record hashes/tool version
-5. Propose thresholds to operator as a separate post-run step (no pass/fail column in the script); threshold change only via a new session (D-P2-7)
-6. Formal §12 verdict bound to the new protocol; old baseline reported as historical conservative bound only (D-P2-9)
+2. [x] Freeze gold anchors (≥2 per class К1–К4: prompt + file + element-id + verbatim quote + expected audit codes) into the consensus before the run; hash the frozen set (D-P2-2) — done 2026-12-16: `sessions/sess-docassist-pilot2/anchors.json` (К1×3, К2×2, К3×2, К4×3; hash `1206af5bb7ece209…`, frozen pre-run, preflight-verified verbatim in both trees)
+3. [x] Write `measure_read2.py` + runbook in `sessions/sess-docassist-pilot2/` (reuse `measure_read.py` harness; drop per-task `list` charge; fail-closed anchor precheck, determinism precheck, append-only results.jsonl, versioned JSON schema — D-P2-8); prose contracts (README/worker SKILL) synchronized in the same changeset if the call contract moves — done 2026-12-16 (`RUNBOOK.md` + `measure_read2.py`; no product call-contract change, so no prose-contract delta needed)
+4. [x] Run both arms on fresh copies from pin `f5cce93` (DA-3 procedure); record hashes/tool version — done 2026-12-16: `runs/run-1/` (fresh clean copy via prepare_bcopy; hash passport pre/post match; docassist 0.1.0; 40/40 rows correct=Y machine-checked; invalid_run=false)
+5. [x] Propose thresholds to operator as a separate post-run step (no pass/fail column in the script); threshold change only via a new session (D-P2-7) — proposed 2026-12-16 in `sessions/sess-docassist-pilot2/REPORT.md` §4 (incl. K1/K2 threshold suspended-until-compacting option); scale-probe (~200 files) ran as second step per operator kickoff call #4: `runs/scale-1/` — list compact 49 KB→283 KB at 38→198 files, audit ~154 B/entry linear (Perf P2 forecast confirmed)
+6. [ ] Formal §12 verdict bound to the new protocol; old baseline reported as historical conservative bound only (D-P2-9) — awaiting operator threshold fixation (REPORT.md §4), then new-session formality
 
 ## Archived
 
