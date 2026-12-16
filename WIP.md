@@ -76,7 +76,17 @@ Plan:
 3. [x] Write `measure_read2.py` + runbook in `sessions/sess-docassist-pilot2/` (reuse `measure_read.py` harness; drop per-task `list` charge; fail-closed anchor precheck, determinism precheck, append-only results.jsonl, versioned JSON schema — D-P2-8); prose contracts (README/worker SKILL) synchronized in the same changeset if the call contract moves — done 2026-12-16 (`RUNBOOK.md` + `measure_read2.py`; no product call-contract change, so no prose-contract delta needed)
 4. [x] Run both arms on fresh copies from pin `f5cce93` (DA-3 procedure); record hashes/tool version — done 2026-12-16: `runs/run-1/` (fresh clean copy via prepare_bcopy; hash passport pre/post match; docassist 0.1.0; 40/40 rows correct=Y machine-checked; invalid_run=false)
 5. [x] Propose thresholds to operator as a separate post-run step (no pass/fail column in the script); threshold change only via a new session (D-P2-7) — proposed 2026-12-16 in `sessions/sess-docassist-pilot2/REPORT.md` §4 (incl. K1/K2 threshold suspended-until-compacting option); scale-probe (~200 files) ran as second step per operator kickoff call #4: `runs/scale-1/` — list compact 49 KB→283 KB at 38→198 files, audit ~154 B/entry linear (Perf P2 forecast confirmed)
-6. [ ] Formal §12 verdict bound to the new protocol; old baseline reported as historical conservative bound only (D-P2-9) — awaiting operator threshold fixation (REPORT.md §4), then new-session formality
+6. [ ] Formal §12 verdict bound to the new protocol; old baseline reported as historical conservative bound only (D-P2-9) — **operator decision 2026-12-16: thresholds NOT fixed («Пороги не фиксируем, результаты анализируем по цифрам и принимаем решение»)**; superseded by control-run task below
+
+## Task: Control run pilot3 (same documents, same anchors)
+
+Operator decision 2026-12-16: no threshold fixation; decide from raw numbers. Launch prompt prepared: `sessions/sess-docassist-pilot3/launch-prompt.md` (protocol D-P2-1…9 carried as-is; anchors `1206af5bb7ece209…` immutable; report forbids pass/fail and threshold proposals).
+
+Plan:
+1. [x] Prepare launch prompt — done 2026-12-16
+2. [ ] Run `sess-docassist-pilot3` per its launch prompt: T1 reproduce run-1 byte-exact, T2 independent second executor (venv from wheel, runbook only), T3 three-series stability, T4 envelope-cost decomposition, T5 modelled quiet-corpus counterfactual (marked non-measurement), T6 scale curve, T7 defect list
+3. [ ] Deliver numbers-only REPORT.md; adoption decision taken by operator from the figures
+4. [ ] Formal §12 verdict as a separate session afterwards
 
 ## Archived
 
