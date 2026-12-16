@@ -45,4 +45,23 @@
    - [x] S4b: `move` — cross-corpus document move, both changelogs, MOVE_COLLISION, idempotent crash recovery — 411 tests green; `docassist/move.py`; run `sessions/sess-build-s4/impl-run-2026-12-15T10-40-1/`
    - [x] S4c: `split`/`merge` — document-level with `@replaces` aliases, changelog records, SPLIT resolve acceptance — 443 tests green; `docassist/topology.py`; run `sessions/sess-build-s4/impl-run-2026-12-15T11-10-1/` (three micro-parts after operator directive to shrink subagent scope; code-author fix_arm rulings: L2 travel with parent, byte-stable split re-run, record-only merge re-run)
 
+## Task: Fix defect DA-1 — `prepare`/`apply` crash on non-integer `@version`
+
+Found by the pilot 2026-12-16 (`sessions/sess-docassist-pilot/BASELINE.md` §Findings, defect 1): a document whose metadata carries a non-integer `@version` (e.g. semver `2.2.0`) crashes `prepare` with a bare `ValueError` at `docassist/write.py:441` (`int(current_version) + 1`) instead of returning a refusal envelope. D-S3-4/A defines `@version` as an integer counter; the parser (`metadata.py`) never validates it.
+
+Plan:
+1. Decide refusal semantics with operator: which code (`PARSE_ERROR` on the metadata line vs a new code) and whether the check belongs in `metadata.py` field validation (parse-time, all commands see it) or at the write-path bump site only — recommended: parse-time validation, malformed counter = malformed metadata line
+2. Tests first (TDD): reproduce crash → expect refusal envelope; non-integer/empty/whitespace/negative `@version` cases; reads (`list`/`outline`/`open`) behavior on a doc with bad counter consistent with the chosen layer
+3. Implement; keep 479+ tests green; update prose contracts touched (README/SKILL.md refusal tables) if a new code is introduced
+
+## Task: Fix defect DA-2 — multi-document changelog-stamp false `INCONSISTENT`
+
+Found by the pilot 2026-12-16 (`BASELINE.md` defect 2): the S3c integrity check (`docassist/read.py:183` `_changelog_head_is_consistent`) compares a document's `@changelog: applied <intent_id>` stamp against the changelog HEAD record ONLY. After a second apply to any document in the same corpus, earlier stamped documents no longer match the head and every read refuses `INCONSISTENT` (reproduced: two applies → `list` refuses). Crash-recovery semantics are correct for one document; ordinary multi-document corpora break.
+
+Plan:
+1. Design decision with operator (pick one): (a) compare against the last N head records (window), (b) scan all changelog records for `intent <id>` (exact, cost: read whole changelog per check), (c) stamp stores enough to locate its own record (e.g. digest) and the check looks up by that key — recommended (c) as it preserves the crash-recovery contract per document rather than by position
+2. Tests first (TDD): two documents applied sequentially in one corpus → all reads ok; crash-state per document still heals (`changelog-completed`); regression test for the original single-document crash recovery must stay green
+3. Implement in `read.py` (and `write.py` heal arm if the stamp format changes); no shipped corpora to migrate (confirm with operator)
+4. Re-run the pilot multi-doc scenario (`sessions/sess-docassist-pilot/measure_edit.py`) as acceptance; keep 479+ tests green; update S3c prose contract (spec `documenter-service` audit contract + INSTALL/README refusal descriptions) in the same changeset
+
 ## Archived
