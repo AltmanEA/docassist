@@ -86,7 +86,18 @@ Plan:
 1. [x] Prepare launch prompt — done 2026-12-16
 2. [x] Run `sess-docassist-pilot3` per its launch prompt: T1 reproduce run-1 byte-exact, T2 independent second executor (venv from wheel, runbook only), T3 three-series stability, T4 envelope-cost decomposition, T5 modelled quiet-corpus counterfactual (marked non-measurement), T6 scale curve, T7 defect list — done 2026-12-16: T1 3×40 rows byte-exact vs run-1; T2 independent venv/wheel executor all 40 correct=Y, bytes match after root-string normalization (+34 B/envelope, candidate P3-C1: `corpus.root` embeds CLI path); T3 zero spread; T4/T5 `decomposition.json` (`audit[]`=85.9% of `list` 49 222 B; quiet model К3/К4 → 6,9–9,1 KB, marked non-measurement); T6 curve 38→198 files (`runs/scale-2/`, 153.8 B/audit-entry, 187 B/doc, 198-point reproduces scale-1 283 KB); T7 candidates P3-C1..C3, no crashes, retries=0
 3. [x] Deliver numbers-only REPORT.md; adoption decision taken by operator from the figures — done 2026-12-16 (`REPORT.md`, no pass/fail/thresholds)
-4. [ ] Formal §12 verdict as a separate session afterwards
+4. [x] **Закрыто без вердикта §12: оператор 2026-12-16 отменил прогоны — «не продуманные сценарии тестирования»** (root cause подтверждён разбором К1: agent с известным путём делает grep/sed за 1 вызов; замороженные маршруты handicapped одну из рук). Superseded by pilot4 below; pilot/pilot2/pilot3 runs and anchors `1206af5bb7ece209…` = history, not basis.
+
+## Task: Pilot4 — honest comparison with reworked scenarios
+
+Operator decision 2026-12-16: all prior runs (pilot/pilot2/pilot3) cancelled as measurement basis; scenarios must model how agents really work with documentation (read AND edit), fair to both arms. Launch prompt: `sessions/sess-docassist-pilot4/launch-prompt.md` (subagent scheme R1 proposer / R2 old-system reviewer / R3 docassist reviewer, orchestrator consolidates, escalation to operator after 3 rounds or on doubt; Gate 1 = operator approves the scenario list before any run; D-P2 charging/measurement rules carried as-is, scenarios NOT; thresholds stay unfixed).
+
+Plan:
+1. [x] Prepare launch prompt — done 2026-12-16
+2. [ ] Run P1 (scenario round via R1/R2/R3 subagents → `SCENARIOS.md`); Gate 1: operator approves scenarios
+3. [ ] P2–P3: `measure4.py` + `RUNBOOK4.md` + freeze new gold anchors (hash)
+4. [ ] P4: run 3 series + independent executor (wheel venv, RUNBOOK only); edit arm on fresh DA-3 copies
+5. [ ] P5: `REPORT4.md` numbers-only; formal §12 verdict as a separate session afterwards
 
 ## Archived
 
