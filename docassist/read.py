@@ -135,6 +135,10 @@ _RECOVERY_MAP: dict[str, dict[str, str]] = {
         "next": "re-run the identical move to converge, or choose --to-path "
                 "no different document occupies",
     },
+    "PROFILE_INVALID": {
+        "next": "fix or remove the profile file (or pass a valid --profile "
+                "PATH) and retry; explicit --root/--corpus flags also override it",
+    },
 }
 
 #: Fallback recovery for any refusal code outside :data:`_RECOVERY_MAP`.

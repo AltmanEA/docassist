@@ -4,7 +4,7 @@
 
 1. [x] S0 — confirm Implementation Worker subagent model = neuraldeep_xl/qwen3.6-unlim-xl; register this task
 2. [x] S1 — delivery/format contract (§2.4): compact stdout default (audit[] out of default path), recovery field in every refusal, mechanical `hint: "try 'resolve --id'"` in ID_UNRESOLVED, class-map merge semantics
-3. [ ] S2 — profile-file (root config: root/corpus/class-map defaults) with merge-with-explicit-flags semantics
+3. [x] S2 — profile-file (root config: root/corpus/class-map defaults) with merge-with-explicit-flags semantics
 4. [ ] S3 — read-axis `list` flags (§2.1 C5): documents[] without audit[] by default, `--codes`, `--audit-summary`, `--fields`; `terms --summary-only` (C7)
 5. [ ] S4 — read-axis new surface: `search "<phrase>" [--match body|label|all]` (C3), `open --path REL` (C2), `resolve --with-body` (C4)
 6. [ ] S5 — writer-axis `intent-template --op <kind> --target <E-id>` read-only command (W1), replacing the Python recipe in worker SKILL

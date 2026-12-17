@@ -83,13 +83,34 @@ classify documents by longest-prefix match on the corpus-relative path:
 docassist list --root docs --corpus main --class-map CHANGELOGS=exempt --class-map archive=exempt
 ```
 
-Entries are `PATTERN=class`; repeated flags MERGE with the default map
-`CHANGELOGS=exempt`, `sessions=decision-record` — an explicit entry wins over
-a default sharing its prefix, zero flags behave exactly as the bare defaults.
+Entries are `PATTERN=class`; repeated flags MERGE over the profile
+`class_map` and the default map `CHANGELOGS=exempt`,
+`sessions=decision-record` — three layers (explicit flags > profile >
+defaults), a higher layer winning a shared prefix, zero flags behaving
+exactly as the layers below supply.
 Classes that
 matter: `glossary` (term vocabulary for `terms`), `exempt` (skipped by
 governed-document checks). Use `--corpus-root LABEL=PATH` (repeatable) to
 resolve cross-corpus references against foreign corpora.
+
+## Profile file
+
+A host project may ship a machine-readable profile so routine calls omit
+`--root`/`--corpus`/`--class-map` (the role analogue of `AGENTS.md`, operator
+decision §11.2). It is a JSON object at `.docassist/profile.json` with at
+most the keys `root` (string), `corpus` (string) and `class_map` (list of
+`PATTERN=class` strings):
+
+```json
+{ "root": "docs", "corpus": "main", "class_map": ["archive=exempt"] }
+```
+
+Discovery: the first `.docassist/profile.json` found walking up from the
+current directory; `--profile PATH` (before or after the subcommand) pins one
+file with no search. Explicit flags override profile values per field; a
+malformed or unreadable profile fails closed with the `PROFILE_INVALID`
+envelope (exit 1), never a usage error. The full contract is in
+[`README.md`](README.md) (Delivery format).
 
 ## Command map
 

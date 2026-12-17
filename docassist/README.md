@@ -30,12 +30,29 @@ the tool. `ID_UNRESOLVED` additionally carries the mechanical sibling
 `error.hint: "try 'resolve --id'"` — a fixed string, never a similarity
 suggestion; resolution stays exact-id only.
 
-Explicit `--class-map PREFIX=CLASS` entries MERGE with the repository
-defaults (`CHANGELOGS=exempt`, `sessions=decision-record`): an explicit entry
-wins over a default sharing its prefix, zero flags behave exactly as the bare
-defaults, and a malformed entry still answers the `CLASS_MAP_INVALID`
-envelope (exit 1), never a usage error. The merge lives in the CLI layer
-only; the library API keeps raw map semantics.
+The **profile file** supplies default `--root`, `--corpus` and `class_map`
+values so routine calls omit the flags: a JSON object at
+`.docassist/profile.json` (a machine config at the project root, the role
+analogue of `AGENTS.md`). Discovery: an explicit `--profile PATH` (accepted
+before or after the subcommand) pins exactly that file with no search;
+otherwise the first `.docassist/profile.json` found walking up from the
+current directory to the filesystem root wins; no hit means pure flag
+behavior. Merge precedence is per field: an explicit flag REPLACES the
+profile value; when neither supplies `root` or `corpus` the missing value is
+re-emitted as a usage error (exit 2). The profile is data, not usage: a
+malformed profile — bad JSON, non-object top level, unknown key, wrong value
+type, or a missing/unreadable `--profile` file — fails closed with the
+`PROFILE_INVALID` envelope (exit 1, single-key `next` recovery), never
+argparse exit 2. Only `root`, `corpus` and `class_map` are profile-supplied;
+destination flags (`--to-root`, `--to-corpus`) and `--corpus-root` are not.
+
+`--class-map PREFIX=CLASS` entries (flag or profile) MERGE over the repository
+defaults (`CHANGELOGS=exempt`, `sessions=decision-record`) in three layers —
+explicit flags > profile `class_map` > defaults — a higher layer winning a
+shared prefix; zero flags behave exactly as the layers below supply, and a
+malformed entry from ANY layer still answers the `CLASS_MAP_INVALID` envelope
+(exit 1), never a usage error. The merge lives in the CLI layer only; the
+library API keeps raw map semantics.
 
 ## Actors
 

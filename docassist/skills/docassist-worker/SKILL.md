@@ -25,7 +25,9 @@ Companion documents (ship in the same wheel/repo checkout):
 
 Install the tool first (`pip install` of the `docassist` wheel, see
 INSTALL.md), then invoke it as `docassist` or `python3 -m docassist`. Pass
-`--root <corpus-root> --corpus <label>` to every command.
+`--root <corpus-root> --corpus <label>` to every command; a host
+`.docassist/profile.json` may supply them (flags override the profile per
+field — pass flags explicitly whenever the profile is absent or ambiguous).
 
 ## Authority model (unchanged from the tool)
 
@@ -170,6 +172,7 @@ with weakened arguments; surface the refusal to the operator.
 | `INDEX_STALE` | cache diverged from files | run `reindex`, retry the read |
 | `OUT_OF_CORPUS` / cross-corpus | id resolves outside the corpus | fix `--corpus-root` map or the reference |
 | `MALFORMED_INTENT` | intent fails schema | read the violation path in the message, fix |
+| `PROFILE_INVALID` | profile file malformed/unreadable (bad JSON, unknown key, wrong type) | fix or remove the profile; explicit flags override it |
 | `MOVE_COLLISION` | move target already exists | escalate |
 | `UNCOMMITTED_DRIFT` | advisory: target files dirty in git | never blocks; inform the operator |
 
@@ -185,9 +188,10 @@ findings let defects accumulate silently (an accepted concept risk).
 
 ## Scope class map
 
-Pass `--class-map PATTERN=class` (repeatable; merges with the
-default `CHANGELOGS=exempt sessions=decision-record` — an explicit entry wins
-over a default sharing its prefix) and
+Pass `--class-map PATTERN=class` (repeatable; merges over the profile
+`class_map` and the default `CHANGELOGS=exempt sessions=decision-record` —
+three layers, explicit flags > profile > defaults, a higher layer winning a
+shared prefix) and
 `--corpus-root LABEL=PATH` for foreign corpora. Only `glossary`-class docs
 seed the term vocabulary for `terms`.
 

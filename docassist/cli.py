@@ -27,6 +27,23 @@ over a default sharing its prefix, zero flags behave exactly as the bare
 defaults. A malformed map entry is an envelope error (``CLASS_MAP_INVALID``,
 exit 1), never a usage error.
 
+Slice S2 adds the machine-readable **profile file** (slice S2 §2.4 p.2): a
+JSON object supplying default ``root``, ``corpus`` and ``class_map`` values so
+routine calls omit the flags. Discovery: an explicit ``--profile PATH`` (accepted
+BEFORE and AFTER the subcommand) names that file with no search; otherwise the
+first ``.docassist/profile.json`` found while walking up from the cwd to the
+filesystem root wins (no hit -> pure flag behavior). Merge precedence per field:
+an explicit flag REPLACES the profile value; when neither supplies a value the
+missing flag is re-emitted as a usage error (exit 2 preserved). The class map is
+three layers — repository defaults < profile ``class_map`` < explicit
+``--class-map`` flags — higher layer winning a shared prefix; a malformed entry
+from ANY layer rides downstream into the ``CLASS_MAP_INVALID`` envelope (exit 1).
+A malformed profile itself (bad JSON, non-object top level, unknown key, wrong
+value type, missing/unreadable ``--profile`` file) is data, not usage: the
+``PROFILE_INVALID`` envelope (exit 1), never argparse exit 2. Profile checks run
+BEFORE the merged-flag check. ``corpus_root``/``--to-root``/``--to-corpus`` are
+NOT covered by profiles. Library API unchanged — everything here is CLI-layer.
+
 A global ``--pretty`` flag (accepted by every subcommand, like ``--version``)
 switches stdout to pretty serialization; see the delivery contract below.
 
@@ -80,19 +97,55 @@ from .read import (list_documents, open_element, outline, reindex, resolve,
 DEFAULT_CLASS_MAP = ("CHANGELOGS=exempt", "sessions=decision-record")
 
 
-def _merge_class_map(explicit) -> tuple[str, ...]:
-    """CLI-layer class-map merge (slice S1 §2.4 AC3).
+def _merge_class_map(explicit, profile_map=()) -> tuple[str, ...]:
+    """CLI-layer class-map merge (slice S1 §2.4 AC3, extended by slice S2).
 
-    Explicit entries win on their own prefix; a default survives unless an
-    explicit entry declares the SAME prefix (text before the first ``=`` —
-    so a malformed explicit entry suppresses the defaults too and reaches the
-    downstream parser untouched, yielding the CLASS_MAP_INVALID envelope).
-    Library functions keep raw semantics: merging happens ONLY here.
+    Three layers, highest priority first: explicit ``--class-map`` entries >
+    profile ``class_map`` > repository defaults. Entries are de-duplicated by
+    PREFIX (text before the first ``=``) with the HIGHER layer winning: a lower
+    entry on a prefix already claimed above is dropped, so a valid explicit
+    entry fully replaces a conflicting one. Malformed entries are never fixed
+    or filtered by content here — they ride downstream into the parser and yield
+    the CLASS_MAP_INVALID envelope; like their well-formed siblings they still
+    claim their (malformed) prefix and suppress lower layers on it. With
+    *profile_map* empty this is exactly the pure S1 behavior. Library functions
+    keep raw semantics: merging happens ONLY here.
     """
-    explicit = list(explicit)
-    prefixes = {e.partition("=")[0] for e in explicit}
-    return tuple(explicit) + tuple(
-        d for d in DEFAULT_CLASS_MAP if d.partition("=")[0] not in prefixes
+    def _keep(layer: list[str], seen: set[str]) -> list[str]:
+        kept = []
+        for e in layer:
+            prefix = str(e).partition("=")[0]
+            if prefix not in seen:
+                seen.add(prefix)
+                kept.append(str(e))
+        return kept
+
+    merged = _keep([str(e) for e in explicit], set())
+    merged += _keep([str(e) for e in profile_map], {e.partition("=")[0] for e in merged})
+    merged += _keep(
+        list(DEFAULT_CLASS_MAP), {e.partition("=")[0] for e in merged}
+    )
+    return tuple(merged)
+
+
+def _add_profile_flag(parser: argparse.ArgumentParser) -> None:
+    """Attach the global ``--profile PATH`` flag to one parser (main + subparser).
+
+    Same SUPPRESS technique as :func:`_add_pretty_flag`: whichever side sees
+    the flag sets ``args.profile``, so an explicit profile beats discovery
+    regardless of whether it appears BEFORE or AFTER the subcommand. The path
+    is data, not usage: every load/validation defect rides the PROFILE_INVALID
+    envelope (exit 1), never argparse exit 2.
+    """
+    parser.add_argument(
+        "--profile",
+        default=argparse.SUPPRESS,
+        metavar="PATH",
+        help=(
+            "Profile JSON file supplying default --root/--corpus/class_map "
+            "values (default: the first .docassist/profile.json found while "
+            "walking up from the current directory)."
+        ),
     )
 
 
@@ -121,9 +174,9 @@ def _add_s1c_flags(sub_parser: argparse.ArgumentParser) -> None:
         help=(
             "Scope-class mapping entry (repeatable); CLASS in "
             "governed|glossary|decision-record|exempt|free-form. Entries are "
-            "merged with the repository defaults CHANGELOGS=exempt and "
-            "sessions=decision-record; an explicit entry wins over a default "
-            "sharing its prefix."
+            "merged over the profile class_map and the repository defaults "
+            "CHANGELOGS=exempt and sessions=decision-record; an explicit entry "
+            "wins over a lower layer sharing its prefix."
         ),
     )
     sub_parser.add_argument(
@@ -151,27 +204,41 @@ def build_parser() -> argparse.ArgumentParser:
         version=f"%(prog)s {__version__}",
     )
     _add_pretty_flag(parser)  # before the subcommand (global --pretty DOCASSIST ...)
+    _add_profile_flag(parser)  # explicit profile BEFORE the subcommand
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_sub(name: str, **kwargs) -> argparse.ArgumentParser:
-        """Every subcommand parser also accepts ``--pretty`` after it."""
+        """Every subcommand parser also accepts ``--pretty``/``--profile`` after it."""
         p = sub.add_parser(name, **kwargs)
         _add_pretty_flag(p)
+        _add_profile_flag(p)
         return p
 
     outline_p = add_sub(
         "outline", help="Annotation-tree outline of one document by its ID."
     )
-    outline_p.add_argument("--root", required=True, help="Corpus root directory.")
-    outline_p.add_argument("--corpus", required=True, help="Corpus label.")
+    outline_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    outline_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
     outline_p.add_argument("--doc", required=True, help="Document identifier (D-...).")
     _add_s1c_flags(outline_p)
 
     list_p = add_sub(
         "list", help="List every governed document under the corpus root."
     )
-    list_p.add_argument("--root", required=True, help="Corpus root directory.")
-    list_p.add_argument("--corpus", required=True, help="Corpus label.")
+    list_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    list_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
     _add_s1c_flags(list_p)
 
     terms_p = add_sub(
@@ -181,37 +248,67 @@ def build_parser() -> argparse.ArgumentParser:
             "and unmarked canonical-form occurrence counts (slice S1d)."
         ),
     )
-    terms_p.add_argument("--root", required=True, help="Corpus root directory.")
-    terms_p.add_argument("--corpus", required=True, help="Corpus label.")
+    terms_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    terms_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
     _add_s1c_flags(terms_p)
 
     open_p = add_sub(
         "open", help="Open one element (document/L1/L2) by its ID."
     )
-    open_p.add_argument("--root", required=True, help="Corpus root directory.")
-    open_p.add_argument("--corpus", required=True, help="Corpus label.")
+    open_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    open_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
     open_p.add_argument("--id", required=True, help="Element identifier (D-/E-...).")
     _add_s1c_flags(open_p)
 
     resolve_p = add_sub(
         "resolve", help="Resolve an identifier through @replaces alias chains."
     )
-    resolve_p.add_argument("--root", required=True, help="Corpus root directory.")
-    resolve_p.add_argument("--corpus", required=True, help="Corpus label.")
+    resolve_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    resolve_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
     resolve_p.add_argument("--id", required=True, help="Identifier to resolve.")
     _add_s1c_flags(resolve_p)
 
     reindex_p = add_sub(
         "reindex", help="Rebuild the index cache of the corpus root."
     )
-    reindex_p.add_argument("--root", required=True, help="Corpus root directory.")
-    reindex_p.add_argument("--corpus", required=True, help="Corpus label.")
+    reindex_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    reindex_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
 
     mint_p = add_sub(
         "mint", help="Mint fresh identifiers without writing any corpus file."
     )
-    mint_p.add_argument("--root", required=True, help="Corpus root directory.")
-    mint_p.add_argument("--corpus", required=True, help="Corpus label.")
+    mint_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    mint_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
     mint_p.add_argument(
         "--kind", required=True, choices=("doc", "element"),
         help="Identifier kind: 'doc' (D- prefix) or 'element' (E- prefix).",
@@ -225,8 +322,14 @@ def build_parser() -> argparse.ArgumentParser:
         "prepare",
         help="Validate an element-intent and return the change report (read-only).",
     )
-    prepare_p.add_argument("--root", required=True, help="Corpus root directory.")
-    prepare_p.add_argument("--corpus", required=True, help="Corpus label.")
+    prepare_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    prepare_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
     prepare_p.add_argument(
         "--intent", required=True, metavar="PATH",
         help="Path to the element-intent JSON file.",
@@ -244,8 +347,14 @@ def build_parser() -> argparse.ArgumentParser:
         "apply",
         help="Apply a verified element-intent: one atomic write + changelog record.",
     )
-    apply_p.add_argument("--root", required=True, help="Corpus root directory.")
-    apply_p.add_argument("--corpus", required=True, help="Corpus label.")
+    apply_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    apply_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
     apply_p.add_argument(
         "--intent", required=True, metavar="PATH",
         help="Path to the element-intent JSON file.",
@@ -271,8 +380,14 @@ def build_parser() -> argparse.ArgumentParser:
         "move",
         help="Move one document between two corpora (ID and bytes preserved).",
     )
-    move_p.add_argument("--root", required=True, help="Source corpus root.")
-    move_p.add_argument("--corpus", required=True, help="Source corpus label.")
+    move_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Source corpus root; may come from .docassist/profile.json."
+    )
+    move_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Source corpus label; may come from .docassist/profile.json."
+    )
     move_p.add_argument("--doc", required=True, help="Document identifier (D-...).")
     move_p.add_argument("--to-root", required=True, help="Destination corpus root.")
     move_p.add_argument(
@@ -305,8 +420,14 @@ def build_parser() -> argparse.ArgumentParser:
         "split",
         help="Split one document into N>=2 new files under the same root.",
     )
-    split_p.add_argument("--root", required=True, help="Corpus root directory.")
-    split_p.add_argument("--corpus", required=True, help="Corpus label.")
+    split_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    split_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
     split_p.add_argument("--doc", required=True, help="Document identifier (D-...).")
     split_p.add_argument(
         "--plan", required=True, metavar="FILE",
@@ -327,8 +448,14 @@ def build_parser() -> argparse.ArgumentParser:
         "merge",
         help="Merge N>=2 absorbed documents INTO one surviving document.",
     )
-    merge_p.add_argument("--root", required=True, help="Corpus root directory.")
-    merge_p.add_argument("--corpus", required=True, help="Corpus label.")
+    merge_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    merge_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
     merge_p.add_argument("--into", required=True, metavar="D-...", help="Surviving document ID.")
     merge_p.add_argument(
         "--from", action="append", required=True, dest="from_ids", metavar="D-...",
@@ -496,6 +623,7 @@ def _merge_envelope(args: argparse.Namespace) -> dict:
 
 
 def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
+    profile = getattr(args, "_profile", None) or {}
     if args.command == "reindex":
         return reindex(args.root, args.corpus)
     if args.command == "mint":
@@ -515,10 +643,13 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
     if args.command == "merge":
         return _merge_envelope(args)
 
-    # CLI-layer merge (S1 §2.4 AC3): explicit entries win on their prefix,
-    # defaults survive the others; malformed explicit entries ride along into
+    # CLI-layer merge (S1 §2.4 AC3 + S2 three layers): explicit entries win on
+    # their prefix, then profile class_map entries, defaults survive what no
+    # higher layer declared; malformed entries from ANY layer ride along into
     # the downstream parser and yield the CLASS_MAP_INVALID envelope.
-    class_map = _merge_class_map(args.class_map or ())
+    class_map = _merge_class_map(
+        args.class_map or (), profile_map=profile.get("class_map", ())
+    )
     corpus_roots = args.corpus_root or ()
     if args.command == "outline":
         return outline(
@@ -546,9 +677,67 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
     raise SystemExit(f"unknown subcommand: {args.command}")  # pragma: no cover
 
 
+def _resolve_profile(args: argparse.Namespace) -> dict:
+    """Resolve the S2 profile for *args*; returns ``{}`` when no profile applies.
+
+    An explicit ``--profile PATH`` (accepted before AND after the subcommand —
+    both sides set ``args.profile`` via SUPPRESS) is that file with NO upward
+    search; otherwise the first ``.docassist/profile.json`` found while walking
+    up from the cwd wins; no hit anywhere yields ``{}`` (pure flag behavior).
+    Any load/validation defect — including a missing or unreadable explicit
+    file — is data, not usage: it raises ``SystemExit(1)`` after printing the
+    PROFILE_INVALID envelope through the same compact/pretty path as every
+    other operation (never argparse exit 2).
+
+    Merged-flag policy lives in :func:`main` and runs strictly AFTER this: a
+    profile refusal does not require --root/--corpus at all.
+    """
+    from .profile import discover_profile_path, load_profile
+    from .read import _error_envelope
+
+    explicit = getattr(args, "profile", None)
+    if explicit is not None:
+        path = explicit
+    else:
+        path = discover_profile_path()
+    if path is None:
+        return {}
+
+    payload, reason = load_profile(path)
+    if payload is None:
+        env = _error_envelope(
+            None, None, "PROFILE_INVALID", f"{reason}; supply the values via flags"
+        )
+        if getattr(args, "pretty", False):
+            sys.stdout.write(json.dumps(env, indent=2, ensure_ascii=False))
+        else:
+            sys.stdout.write(json.dumps(env, separators=(",", ":"), ensure_ascii=False))
+        sys.stdout.write("\n")
+        raise SystemExit(1)
+    return payload
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # Slice S2 order of checks: profile FIRST (refusal needs no root/corpus),
+    # then per-field merge (flag replaces profile value), then the merged-value
+    # check re-emitted as a usage error so exit 2 is preserved for any command.
+    profile = _resolve_profile(args)
+    args._profile = profile  # the class-map layer feed for _dispatch
+    # Every subcommand takes --root/--corpus (SUPPRESS keeps the flags off args
+    # when absent); merge per field: an explicit flag replaces the profile value.
+    if not hasattr(args, "root"):
+        args.root = None
+    if not hasattr(args, "corpus"):
+        args.corpus = None
+    merged_root = args.root or profile.get("root")
+    merged_corpus = args.corpus or profile.get("corpus")
+    if merged_root is None:
+        parser.error("--root is required (pass it or supply it via the profile)")
+    if merged_corpus is None:
+        parser.error("--corpus is required (pass it or supply it via the profile)")
+    args.root, args.corpus = merged_root, merged_corpus
     env = _dispatch(args, parser)
     # Slice S1 §2.4 AC1: compact JSON by default; --pretty restores indent=2.
     if getattr(args, "pretty", False):
