@@ -1,7 +1,7 @@
 # Project Concept: Documentation Assistant
 
 id: project-concept
-Version: 0.6.0
+Version: 0.7.0
 Status: active
 Abstraction: conceptual
 changelog-path: CHANGELOGS/project-concept.changes.md
@@ -251,3 +251,22 @@ The following are implementation decisions for a separate session:
 - the concrete metric thresholds and the polygon layout;
 - tooling and workflow integration;
 - the migration plan for existing documents.
+
+## 16. Rank derivation table (informative)
+
+Implementation-adjacent elaboration of §4.9 (deferred item, §15); it states no new principle and is not part of the approved principles body. The rank of an element is the tier of its carrier's first matching row. (Consensus `sess-meta-principles`, D-M-2.)
+
+| # | Type | Scope class | Location | Status | Provenance | Rank tier |
+|---|------|-------------|----------|--------|------------|-----------|
+| 1 | any | free-form | outside the governed corpus (`sessions/`, operator dialog archive) | any | any | no rank — observable class without authority |
+| 2 | spec | governed | corpus | active | carrier of project-wide principles or the operator's Documenter principles | T1 — corpus normative principles |
+| 3 | spec | governed | corpus | active | architectural decision | T2 — architectural decisions |
+| 4 | spec, decision record | governed, decision record | corpus | active | adopted Council consensus | T3 — Council consensi |
+| 5 | guide | governed | corpus | active | derivative of a pinned spec | the tier of the pinned spec, never above it |
+| 6 | any | exempt | corpus | any | generated reference, changelog | T4 — in-corpus history |
+| 7 | any | governed | corpus | archive | any | T4 — in-corpus history, history-only (§9); rank-follows-revocation |
+| 8 | any | any | any | any | any (undeterminable) | lowest tier + advisory finding (degraded mode, §4.9) |
+
+Notes: `draft` status carries the tier of its class — status moves a document only through archive. An operator act is a provenance marker on rows 2–4, not a tier of its own (§4.9); residual conflicts are escalated to the Content Authority and Precedence rule in `documentation-rules` (§4.9 linkage).
+
+Follow-up notes (open, `sess-meta-principles` §4): (a) the post-cutover source of the T1 carrier set (`docs/` vs `.council/docs/`) is open until the §12 cutover decision — dual-norm risk (Rel Q1); (b) whether rank appears on the operator approval surface is deferred to a pilot; (c) the reference route class for the D2-A-standard benefit measurement (link-follow vs conflict-heavy) is an input to a future measurement.

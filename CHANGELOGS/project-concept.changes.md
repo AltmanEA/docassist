@@ -1,3 +1,4 @@
+<!-- CHANGES v0.7.0: operator approve: addition of the informative rank derivation table and follow-up notes to project-concept (0.7.0) -->
 <!-- CHANGES v0.6.0: operator approve: addition of the Element metadata and rank principles to project-concept (consensus sess-meta-principles, 2026-12-17) -->
 <!-- CHANGES v0.5.0: operator decisions D-T-1..6: <dfn> term-usage mark replaces first-mention link mechanism (§7/§8) -->
 <!-- CHANGES v0.4.0: Principles consilium adoption: topological corpus identity (derived label, no stored field), decision levels as a derived reading order (no stored axis), three actors and a single write path through the assistant; response corpus label; added risks and deferred interface items -->
