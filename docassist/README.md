@@ -7,8 +7,10 @@ call contract only.
 The documentation assistant (`docassist`) is the write layer of the Council
 documentation model. It implements exactly two write-path operations,
 `prepare` and `apply`, over an **element-intent** — a structured change
-proposal that names element ids and precondition hashes, never file paths or
-line numbers. This README is the prose contract for how the surrounding
+proposal that names element ids and precondition hashes, never line numbers
+(the single-op `create_document` intent is the one exception: it carries the
+new document's relative `path` and `title`, see the create section below).
+This README is the prose contract for how the surrounding
 actors drive those operations; it is documentation only, with no code gate
 enforcing it (operator decision D-S4-3=A).
 
@@ -348,3 +350,28 @@ excluding occurrences inside valid marks, code spans, fenced blocks and table
 lines; and `summary {entries, marked_entries, total_marked, total_unmarked}`.
 Gates behave exactly like `list`: CLASS_MAP_INVALID before any scan,
 OUT_OF_CORPUS for a missing root, exit codes 0/1/2 per the shared rule.
+
+## Layer ownership: one capability, one owner (slice S7)
+
+Consensus `sess-docassist-api` §2.5 (SUBJ-007) fixes the boundary between the
+two tool layers and their orchestrator. **Rule: one capability belongs to
+exactly one owning layer — double coverage is a design defect.** This README
+is the canonical home of the table text; the companion inventory
+(`.council/tools/README.md`, "Layer boundary with docassist") mirrors it by
+prose-contract reference — the two auditors are never merged.
+
+| Layer | Owns |
+|---|---|
+| `docassist` | everything that requires corpus parsing/identification: the read commands (`list`, `open`, `resolve`, `outline`, `search`, `terms`, `intent-template`), the write path (`prepare`/`apply`, including the `create_document` op kind), topology (`reindex`, `mint`, `move`, `split`, `merge`), and the structural audit (dangling/cross-corpus references, duplicate id/alias, parse and depth, missing metadata, term usage) |
+| `.council/tools/` | compliance audit against the documentation rules (`check_all.py` — advisory, off the read hot path), manifest generation (`gen_manifest.py`), versioning (`bump_version.py`) |
+| Documentation Worker skill | sole orchestrator of both layers plus the routes (prose); never a calculator — `intent-template` replaces hand-written Python hash recipes |
+
+**Audit-axes ownership.** Each tool owns exactly one axis of finding codes and
+never emits the other's: `docassist` owns the structural axis (`DANGLING_`,
+`CROSS_CORPUS_`, `DUPLICATE_`, `PARSE_`, `DEPTH_`, `MISSING_`, `TERM_`,
+`MALFORMED_MARKER`) surfaced inside read envelopes, while
+`.council/tools/check_all.py` owns the compliance axis (`rule=<id> severity=…`
+lines: manifest parity, frontmatter schema, naming, changelog-path, language
+policy, backlog schema, tool inventory). Neither consumes the other's output;
+the finding-code census per module lives in
+[`INSTALL.md`](INSTALL.md) ("Relationship to the framework audit tools").

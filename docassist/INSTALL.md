@@ -123,7 +123,7 @@ envelope (exit 1), never a usage error. The full contract is in
 | `reindex` | rebuild `<root>/.docassist/index.json` (heals `INDEX_STALE`) |
 | `mint` | fresh identifiers, no writes |
 | `intent-template` | read-only intent skeleton `--op {replace_body\|replace_annotation\|insert_after\|delete\|rename_label\|mint} --target ID`: `precondition_hash`, `base_version` and `doc_id` precomputed from source; remaining fields are `<FILL:` placeholders, `annotation_reviewed` always `false`; `--op create_document --target REL.md` mints a fresh `doc_id` and pins the path-absence hash (`PATH_INVALID` on a malformed path, exit 1); missing/bogus flags → argparse exit 2 |
-| `prepare` / `apply` | the two write-path operations over an element-intent (`--intent <path>` JSON; `apply` also takes `--digest <hex>`) |
+| `prepare` / `apply` | the two write-path operations over an intent — element-intent or single-op `create_document` (`--intent <path>` JSON; `apply` also takes `--digest <hex>`) |
 | `move` / `split` / `merge` | operator topology operations (cross-corpus move; document split into N files; merge N into one) |
 
 All output is a JSON envelope on stdout: `"ok"` plus payload or
@@ -171,7 +171,8 @@ probe in the write path.
 
 - `DANGLING_REFERENCE`, `CROSS_CORPUS_REFERENCE` — body-token reference
   scan (`references.py`, decision D-S1c-1);
-- `DUPLICATE_ID` — one document's parsed tree (`tree.py`);
+- `DUPLICATE_ID`, `PARSE_ERROR`, `DEPTH_VIOLATION`, `MISSING_ID`,
+  `MISSING_ANNOTATION` — one document's parsed tree (`tree.py`);
 - `DUPLICATE_ALIAS` — retired-id claimants (`read.py`, D-S2-4/A);
 - `MALFORMED_MARKER`, `TERM_WITHOUT_ENTRY`, `TERM_DEPRECATED` — `<dfn>`
   term-usage scan (`terms.py`, D-T-1).

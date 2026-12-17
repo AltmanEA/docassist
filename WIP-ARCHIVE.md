@@ -4,6 +4,7 @@ Archived task history for `WIP.md` (AGENTS.md §1.9). Implementation file at rep
 
 ## Archived
 
+- 2026-12-17: Documenter interface implementation (sess-docassist-api §2, operator go-ahead 2026-12-17; subtasks S0–S7 complete, suite 505→695 green, all TDD cycles Level-0 PASS): compact delivery + recovery/hint (S1 `0ff43d8`), profile-file (S2 `4ae2a84`), `list`/`terms` delivery flags (S3 `2ac9dd4`), `search` + `open --path/--section` + `resolve --with-body` (S4 `6df026a`), `intent-template` W1 (S5 `e892eff`), `create_document` W2 op-kind E1=2 calls (S6 `ad5d205`), command→layer ownership table §2.5/A3 in `docassist/README.md` + `.council/tools/README.md` + prose sweep (S7). Acceptance measurements §7 out of scope per operator. Cycle artifacts under `sessions/sess-docassist-api/impl-run-2026-12-17T*`.
 - 2026-12-17: Concept: Documentation Assistant — adoption (closed by the §12 NOT ADOPTED operator verdict 2026-12-17; docassist artifacts preserved in place)
 - 2026-12-17: Task: Pilot4 — honest comparison with reworked scenarios (superseded by the §12 NOT ADOPTED verdict 2026-12-17)
 - 2026-12-17: Task: Pilot v2 re-measure (read axis) (superseded by the §12 NOT ADOPTED verdict 2026-12-17; pilot program revoked)
