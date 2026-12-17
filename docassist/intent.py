@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
 from typing import Any
@@ -41,7 +42,10 @@ from .tree import Element
 
 # -- Intent schema constants --------------------------------------------------
 
-#: Canonical op kinds of an intent (target-task.md §Intent schema).
+#: Canonical op kinds of an intent (target-task.md §Intent schema). Slice S6
+#: appends ``create_document`` LAST: the single op creates ONE brand-new
+#: governed markdown document (path/title top-level keys are its only legal
+#: companions on a create intent).
 OP_KINDS = (
     "replace_body",
     "replace_annotation",
@@ -49,10 +53,14 @@ OP_KINDS = (
     "delete",
     "rename_label",
     "mint",
+    "create_document",
 )
 
+_CREATE_KIND = "create_document"
+
 _TOP_LEVEL_KEYS = frozenset(
-    {"intent_id", "corpus", "doc_id", "base_version", "ops", "summary"}
+    {"intent_id", "corpus", "doc_id", "base_version", "ops", "summary",
+     "path", "title"}
 )
 
 # Op keys shared by every op kind.
@@ -69,6 +77,7 @@ _REQUIRED_BY_KIND = {
     "delete": (),
     "rename_label": ("label",),
     "mint": ("label", "annotation", "body"),
+    "create_document": ("body",),
 }
 # Ops that touch annotation/label are rejected by prepare with the dedicated
 # code ANNOTATION_UNREVIEWED (target-task.md §Intent schema); validate_intent
@@ -105,12 +114,47 @@ def validate_intent(payload: Any) -> list[tuple[str, str]]:
     for key in sorted(set(payload.keys()) - _TOP_LEVEL_KEYS):
         violations.append((key, "unknown top-level key; the intent schema has no such field"))
 
-    for field_name in ("intent_id", "corpus", "doc_id", "base_version", "ops", "summary"):
+    for field_name in ("intent_id", "corpus", "doc_id", "base_version", "ops"):
         if field_name not in payload:
             violations.append((field_name, "required top-level field is missing"))
 
+    # Slice S6 (W2): ``summary`` stays required for element intents; a create
+    # intent (single-op create_document) carries no summary key (the skeleton's
+    # pinned key set has none). path/title are validated below.
+    ops = payload.get("ops")
+    kinds_present: list = []
+    if isinstance(ops, list):
+        kinds_present = [op.get("op") for op in ops if isinstance(op, dict)]
+    create_intent = _CREATE_KIND in kinds_present
+    solo_create = (create_intent and isinstance(ops, list) and len(ops) == 1)
+
+    if "summary" not in payload and create_intent:
+        # A single-op create intent carries no summary (pinned skeleton key
+        # set); a multi-op create-bearing intent stays summary-required.
+        if not solo_create:
+            violations.append(("summary", "required top-level field is missing"))
+    elif "summary" not in payload:
+        violations.append(("summary", "required top-level field is missing"))
+
+    # Slice S6 (W2) ordering rule: a create-bearing intent that lacks 'path'
+    # names the MISSING path first (the target task's missing-path anchor),
+    # ahead of any later-ordered violation such as 'summary'. The same rule
+    # lets 'ops' ride FIRST when the create op is not solo: a multi-op
+    # create intent (which also carries its path/title keys — legal only on a
+    # solo create) names the single-op violation before those.
+    ops_list = payload.get("ops")
+    if isinstance(ops_list, list) and _CREATE_KIND in [
+            op.get("op") for op in ops_list if isinstance(op, dict)]:
+        if "path" not in payload:
+            violations.insert(0, ("path", "required for op kind 'create_document'"))
+        elif len(ops_list) > 1:
+            violations.insert(
+                0,
+                ("ops", f"'{_CREATE_KIND}' must be the single op of the "
+                        "intent; multiple ops are not allowed"))
+
     # String-typed top-level fields (intent_id additionally non-empty).
-    for field_name in ("intent_id", "corpus", "doc_id", "base_version", "summary"):
+    for field_name in ("intent_id", "corpus", "doc_id", "base_version"):
         if field_name not in payload:
             continue
         value = payload[field_name]
@@ -126,7 +170,12 @@ def validate_intent(payload: Any) -> list[tuple[str, str]]:
                      "10 uppercase Crockford Base32 characters)")
                 )
 
-    ops = payload.get("ops")
+    # Slice S6 (W2): the optional summary of a create intent must be a string.
+    if "summary" in payload and not isinstance(payload["summary"], str):
+        violations.append(("summary", "must be a string"))
+
+    violations.extend(_create_key_violations(payload, create_intent))
+
     if not isinstance(ops, list):
         if "ops" in payload:
             violations.append(("ops", "must be a list of operation objects"))
@@ -231,6 +280,17 @@ def _target_violations(op: dict, prefix: str, kind: Any) -> list[tuple[str, str]
         return [(path, "must be a JSON object naming one target form")]
 
     violations: list[tuple[str, str]] = []
+
+    # Slice S6 (W2): a create op addresses the new document itself — its only
+    # legal target is exactly {} (any content violates and names the target).
+    if kind == _CREATE_KIND:
+        if target != {}:
+            violations.append((
+                path,
+                f"'{_CREATE_KIND}' targets the new document itself; target "
+                "must be {}"))
+        return violations
+
     for key in sorted(set(target.keys()) - {"element_id", "parent_id", "paragraph_ordinal"}):
         violations.append((f"{path}.{key}", "unknown target key; no such field exists"))
 
@@ -338,6 +398,104 @@ def intent_digest(intent_dict: dict, preimages: list[dict]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _create_key_violations(payload: dict, create_intent: bool) -> list[tuple[str, str]]:
+    """Slice S6 (W2): the ``path``/``title`` top-level keys of a create intent.
+
+    The keys are legal ONLY on a single-op create_document intent; on an
+    element intent every present key is one violation naming it (FIRST the
+    'path' key — the target task's missing-path anchor), and a well-formed
+    solo create intent is checked through :func:`create_path_problem` ('path')
+    and the multiline rule ('title'). A multi-op intent carrying a create op
+    already violated via 'ops'; its path/title keys add no noise here.
+    """
+    violations: list[tuple[str, str]] = []
+    has_keys = ("path" in payload) or ("title" in payload)
+    if not has_keys:
+        # A create-bearing intent without its path names it FIRST (missing-path
+        # anchor); 'title' stays optional so a bare {"path": ...} shape keeps
+        # reporting only 'path'. 'summary' stays required too: the summary key
+        # is absent here by construction.
+        if "path" not in payload and create_intent:
+            violations.append(("path", "required for op kind 'create_document'"))
+        return violations
+
+    if not (create_intent and isinstance(payload.get("ops"), list)
+            and len(payload["ops"]) == 1):
+        if create_intent:
+            return violations  # the 'ops' single-op violation carries this case
+        for field_name in ("path", "title"):
+            if field_name in payload:
+                violations.append((
+                    field_name,
+                    f"'{field_name}' is a create_document-only field; this "
+                    "intent's ops do not create a document"))
+        return violations
+
+    if "path" in payload:
+        problem = create_path_problem(payload["path"])
+        if problem is not None:
+            violations.append(("path", problem))
+    if "title" in payload:
+        title = payload["title"]
+        if not isinstance(title, str) or not title.strip():
+            violations.append(("title", "must be a non-empty string"))
+        elif "\n" in title or "\r" in title:
+            violations.append(("title", "must be a single line "
+                                        "(no newline characters)"))
+    return violations
+
+
+def _is_solo_create(payload: Any) -> bool:
+    """True when *payload* is a create intent in shape (single create op)."""
+    if not isinstance(payload, dict):
+        return False
+    ops = payload.get("ops")
+    if not isinstance(ops, list) or len(ops) != 1:
+        return False
+    op = ops[0]
+    return isinstance(op, dict) and op.get("op") == _CREATE_KIND
+
+
+def create_path_problem(rel: Any) -> str | None:
+    """One shared validator for a create target's relative ``path`` value.
+
+    Returns None when *rel* is a legal new-document path, otherwise the human
+    reason (consumed verbatim by BOTH the schema validation of 'path' and the
+    ``intent-template --target`` PATH_INVALID gate — single source of truth).
+    Legal form: a non-empty RELATIVE POSIX path with no empty/`.`/`..`
+    segments, no backslashes, no leading ``~``, ending in ``.md``.
+    """
+    if not isinstance(rel, str) or not rel:
+        return "must be a non-empty relative '.md' path"
+    if os.path.isabs(rel):
+        return "must be a relative path (not absolute)"
+    if rel.startswith("~"):
+        return "must not start with '~'"
+    if "\\" in rel:
+        return "must use POSIX '/' separators"
+    segments = rel.split("/")
+    if any(seg == "" or seg == "." or seg == ".." for seg in segments):
+        return ("must be a plain relative path: no empty, '.', or '..' "
+                "segments")
+    if not rel.endswith(".md"):
+        return "must end with the '.md' extension"
+    return None
+
+
+def create_document_precondition_hash(rel: str) -> str:
+    """The D-S3-3 twin hash proving that *rel* DOES NOT exist yet (slice S6).
+
+    Preimage: canonical JSON of ``{"create_document": rel, "exists": false}``
+    (sort_keys=True, compact separators, ensure_ascii=False, utf-8) — same
+    serialisation family as every other precondition hash; nothing is written
+    anywhere.
+    """
+    preimage = json.dumps({"create_document": rel, "exists": False},
+                          sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=False)
+    return hashlib.sha256(preimage.encode("utf-8")).hexdigest()
+
+
 def mint_report_id() -> str:
     """Mint one fresh change-report id: ``RPT-`` + 10 random Crockford chars.
 
@@ -349,4 +507,5 @@ def mint_report_id() -> str:
     return _REPORT_PREFIX + suffix
 
 
-__all__ = ["OP_KINDS", "intent_digest", "mint_report_id", "subtree_hash", "validate_intent"]
+__all__ = ["OP_KINDS", "create_document_precondition_hash", "create_path_problem",
+           "intent_digest", "mint_report_id", "subtree_hash", "validate_intent"]

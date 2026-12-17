@@ -74,6 +74,15 @@ missing/bogus values of either stay usage errors (exit 2), while id
 malformedness is data refused in the library (ID_UNRESOLVED, exit 1, twin
 ``resolve``). See :func:`docassist.read.intent_template`; nothing is written.
 
+Slice S6 addition to that subcommand (writer-axis W2): with
+``--op create_document`` the skeleton describes ONE brand-new governed
+markdown document instead of an existing element — ``--target`` then names
+the RELATIVE ``.md`` path of the new file under root (validated like the
+prepare PATH gates; refusals are data envelopes, never exit 2) and
+``doc_id`` is MINTED fresh per invocation by the template itself (no
+``--target`` identifier resolution happens on this branch). Every other op
+kind keeps the element ``--target`` semantics unchanged.
+
 Slice S4b subcommand: ``move`` relocates ONE document between two corpora —
 explicit operator operation (D-S4-1/A), no digest flow (peer of ``reindex``/
 ``mint``). Source and destination roots must differ with distinct labels

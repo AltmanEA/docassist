@@ -90,6 +90,8 @@ for all four operations.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 from typing import Any, Optional
@@ -97,7 +99,7 @@ from typing import Any, Optional
 from .aliases import walk_alias
 from .classify import ClassMapError, classify_path, parse_class_map
 from .index import build_index_data, check_cache, collect_files, write_index
-from .intent import subtree_hash
+from .intent import create_document_precondition_hash, create_path_problem, subtree_hash
 from .metadata import ID_RE
 from .references import SCANNED_CLASSES, find_reference_findings
 from .terms import build_vocabulary, collect_term_stats, find_term_findings
@@ -199,7 +201,34 @@ _RECOVERY_MAP: dict[str, dict[str, str]] = {
     "DOC_ID_MISSING": {
         "next": "add '@id' to the owning document, then retry 'intent-template'",
     },
+    # Slice S6 (W2): create_document refusals (single-key `next`, exit 1).
+    # PATH_OCCUPIED is the HCD-mandated hint for «путь занят/появился».
+    "PATH_INVALID": {
+        "next": "use a relative markdown path under the corpus root (no "
+                "leading '/', '~' or '..' segments, suffix .md) and retry "
+                "'intent-template'",
+    },
+    "PATH_OCCUPIED": {
+        "next": "the path is occupied by a file that appeared since the "
+                "intent was authored; pick a different relative path or "
+                "remove the competing file, then re-run 'intent-template' "
+                "and 'prepare'",
+    },
+    "DOC_ID_TAKEN": {
+        "next": "the document identifier is already owned in this corpus; use "
+                "a different doc_id — mint a fresh one via 'intent-template "
+                "--op create_document' and re-prepare",
+    },
 }
+
+#: Slice S6 (W2): deterministic refusal-code CONSTANTS shared between the
+#: read and write paths (read owns the single source; write imports them).
+PATH_INVALID = "PATH_INVALID"
+PATH_OCCUPIED = "PATH_OCCUPIED"
+DOC_ID_TAKEN = "DOC_ID_TAKEN"
+
+#: D1-A suffix length of a minted create doc_id (twin of mint.py's contract).
+_SUFFIX_LENGTH = 10
 
 #: Fallback recovery for any refusal code outside :data:`_RECOVERY_MAP`.
 _RECOVERY_FALLBACK = {
@@ -1560,6 +1589,14 @@ def intent_template(root: str, corpus: str, op_kind: str, identifier: str, *,
     element has no identity yet). ``base_version`` twins prepare's
     ``current_version`` rule (an absent/empty ``@version`` counts as ``"0"``).
 
+    Slice S6 (W2): for *op_kind* ``create_document`` the *identifier* is the
+    RELATIVE target path (never an id): gate order adds PATH_INVALID right
+    after CLASS_MAP_INVALID and BEFORE any scan, the skeleton mints a FRESH
+    D- doc_id (taken = live ids + aliases; minting writes nothing) and emits
+    the pinned create key set ``{intent_id, corpus, doc_id, path, title,
+    base_version, ops}`` — NO ``summary``. The six element kinds keep their
+    contract byte-identical.
+
     Gate order identical to :func:`open_element`/:func:`search_corpus`:
     CLASS_MAP_INVALID before any scan, then OUT_OF_CORPUS, integrity
     (INCONSISTENT), INDEX_STALE. Id malformedness is data (the
@@ -1578,8 +1615,21 @@ def intent_template(root: str, corpus: str, op_kind: str, identifier: str, *,
             root, corpus, foreign_or_error["message"]
         )
 
-    # 1. Malformed identifier: the resolve twin envelope verbatim (data, exit 1).
-    if not ID_RE.match(identifier):
+    # 0a. Slice S6 (W2): create_document takes a relative PATH, not an id —
+    # shape-checked BEFORE any scan (malformed path is data, exit 1).
+    if op_kind == "create_document":
+        problem = create_path_problem(identifier)
+        if problem is not None:
+            shown = identifier if identifier else "(empty)"
+            return _error_envelope(
+                root, corpus, PATH_INVALID,
+                f"Invalid create_document target path '{shown}': {problem}",
+            )
+
+    # 1. Malformed identifier: the resolve twin envelope verbatim (data, exit
+    # 1). Slice S6 (W2): create_document NEVER rides this gate — its
+    # --target is a relative path already shape-checked at step 0a.
+    if op_kind != "create_document" and not ID_RE.match(identifier):
         return _invalid_id_envelope(root, corpus, identifier)
 
     scan = scan_corpus(root, corpus)
@@ -1595,6 +1645,59 @@ def intent_template(root: str, corpus: str, op_kind: str, identifier: str, *,
     stale = _check_freshness(root, corpus)
     if stale is not None:
         return stale
+
+    # 2. Slice S6 (W2): create skeletons need no resolution — the target does
+    # not exist yet; its precondition hash proves ABSENCE. Mint a fresh doc_id
+    # disjoint from every live id and alias (minting never writes). The mint
+    # is DETERMINISTIC over the corpus state (same scan -> same token, so the
+    # compact/--pretty delivery twins of one skeleton agree byte-for-byte);
+    # any corpus change shifts the derivation, and collisions with *taken*
+    # re-derive through mint_id's random twin until disjoint.
+    if op_kind == "create_document":
+        from .mint import CROCKFORD_ALPHABET, mint_id
+
+        taken = set(scan.by_id.keys()) | set(scan.alias_map.keys())
+        rel = identifier
+        digest = hashlib.sha256(
+            json.dumps(
+                {"root": root, "corpus": corpus, "rel": rel,
+                 "ids": sorted(taken)},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        candidate = "D-" + "".join(
+            CROCKFORD_ALPHABET[int(digest[i * 5:(i + 1) * 5], 16)
+                               % len(CROCKFORD_ALPHABET)]
+            for i in range(_SUFFIX_LENGTH)
+        )
+        if candidate in taken:
+            # Astronomically unlikely; mint_id's random twin guarantees the
+            # disjointness contract either way.
+            candidate = mint_id("doc", taken)
+        doc_id = candidate
+        op: dict[str, Any] = {
+            "op": "create_document",
+            "target": {},
+            "precondition_hash": create_document_precondition_hash(rel),
+            "rationale": "<FILL: why this change>",
+            "body": "<FILL: new document body>",
+            "annotation_reviewed": False,
+        }
+        return {
+            "ok": True,
+            "corpus": {"label": corpus, "root": root},
+            "intent": {
+                "intent_id": "<FILL: unique intent id>",
+                "corpus": corpus,
+                "doc_id": doc_id,
+                "path": rel,
+                "title": "<FILL: document title>",
+                "base_version": "0",
+                "ops": [op],
+            },
+            "index": {"status": "fresh"},
+            "audit": [],
+        }
 
     # 2. Resolution THROUGH prepare's own resolver (local import — the
     # declared twinning rule): failure tuples ride standard refusals with

@@ -122,7 +122,7 @@ envelope (exit 1), never a usage error. The full contract is in
 | `terms` | derived term coverage: glossary vocabulary, backlinks, unmarked occurrences (`--summary-only`: counters only, no `terms` array) |
 | `reindex` | rebuild `<root>/.docassist/index.json` (heals `INDEX_STALE`) |
 | `mint` | fresh identifiers, no writes |
-| `intent-template` | read-only intent skeleton `--op {replace_body\|replace_annotation\|insert_after\|delete\|rename_label\|mint} --target ID`: `precondition_hash`, `base_version` and `doc_id` precomputed from source; remaining fields are `<FILL:` placeholders, `annotation_reviewed` always `false`; missing/bogus flags → argparse exit 2 |
+| `intent-template` | read-only intent skeleton `--op {replace_body\|replace_annotation\|insert_after\|delete\|rename_label\|mint} --target ID`: `precondition_hash`, `base_version` and `doc_id` precomputed from source; remaining fields are `<FILL:` placeholders, `annotation_reviewed` always `false`; `--op create_document --target REL.md` mints a fresh `doc_id` and pins the path-absence hash (`PATH_INVALID` on a malformed path, exit 1); missing/bogus flags → argparse exit 2 |
 | `prepare` / `apply` | the two write-path operations over an element-intent (`--intent <path>` JSON; `apply` also takes `--digest <hex>`) |
 | `move` / `split` / `merge` | operator topology operations (cross-corpus move; document split into N files; merge N into one) |
 
@@ -142,7 +142,8 @@ successful write ok-envelope carries `changed_paths` — the complete,
 corpus-relative commit manifest (document → changelog → cache order). The
 CALLER commits exactly those paths as one atomic commit. See the flow,
 digest binding, and refusal codes (`INTENT_MISMATCH`, `STALE_PRECONDITION`,
-`INCONSISTENT`, `UNCOMMITTED_DRIFT`, ...) in [`README.md`](README.md).
+`INCONSISTENT`, `UNCOMMITTED_DRIFT`, `PATH_INVALID`, `PATH_OCCUPIED`,
+`DOC_ID_TAKEN`, ...) in [`README.md`](README.md).
 
 ## Relationship to the framework audit tools
 

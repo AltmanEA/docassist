@@ -92,9 +92,12 @@ are never transformed by these flags. `terms --summary-only` drops only the
    strictly read-only and never invoke git. `open` answers by exact id or by
    a relative document path (with an optional `--id` / `--section` element
    selector inside that file). `intent-template` emits the element-intent
-   skeleton for one op with its precondition hash precomputed (see below).
+   skeleton for one op with its precondition hash precomputed (see below);
+   with `--op create_document` it emits the create skeleton instead, minting
+   a fresh `doc_id` (see the create section below).
 2. **Prepare.** `docassist.write.prepare(root, corpus, intent)` validates the
-   intent schema, resolves every target by exact id against the SOURCE files,
+   intent schema, resolves every target by exact id against the SOURCE files
+   (a `create_document` intent instead re-checks the ABSENCE of its path),
    recomputes every per-op `precondition_hash`, checks annotation review, and
    returns the change report plus the `intent_digest`. It writes NOTHING
    anywhere — its ok-envelope carries `"changed_paths": []` to make the
@@ -266,6 +269,35 @@ owner document without `@id` is `DOC_ID_MISSING` (exit 1, data refusals with
 the standard recovery shape); missing or bogus `--op` / `--target` flags are
 argparse usage errors (exit 2). Position targets default to
 `paragraph_ordinal: 0`, which you may adjust.
+
+## Creating a document: the `create_document` op-kind (slice S6)
+
+`create_document` is the seventh op kind and creates ONE brand-new governed
+markdown document inside the STANDARD contour — there is no separate writer
+command and E1 costs exactly two write-path calls (`prepare` → chat approval
+→ `apply`). The intent is single-op and carries the create-only top-level
+keys `path` (relative `.md` path under the corpus root) and `title`; it has
+no `summary`. Start from `intent-template --op create_document --target
+<rel.md>`: it mints a FRESH `doc_id` into the skeleton (disjoint from every
+live and alias id of the corpus) and pins the path-absence `precondition_hash`
+alongside `base_version: "0"`. `apply` writes the document with the metadata
+line ADJACENT under the H1 (`@id`, `@version: 1`, `@changelog: applied
+<intent_id>`) plus the changelog record through the same atomic pattern the
+element path uses; `changed_paths` is `[doc_rel, changelog_rel]` (plus the
+cache when one existed). Refusals: a malformed `--target` path is
+`PATH_INVALID`, an already-owned `doc_id` is `DOC_ID_TAKEN`, an occupied path
+is `PATH_OCCUPIED` (exit 1, each with its recovery `next`) — and every
+refusal writes nothing anywhere.
+
+**Precondition semantics diverge between the two op families.** The six
+element ops hash an EXISTING subtree (`subtree_hash` of the resolved element,
+or of its parent for the position kinds) — their precondition is "this tree
+still looks like this". `create_document` instead hashes the ABSENCE of its
+path: the precondition is "nothing lives at this path". `apply` re-checks the
+absence against the SOURCE files, so a file that appeared between `prepare`
+and `apply` refuses with `PATH_OCCUPIED` without writing — the digest-bound
+approval and the durable-record `ALREADY_APPLIED` replay guard stay in force
+exactly as for element intents.
 
 ## Term-usage scan: the `terms` subcommand and term audit codes (slice S1d)
 

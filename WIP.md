@@ -8,7 +8,7 @@
 4. [x] S3 — read-axis `list` flags (§2.1 C5): documents[] without audit[] by default, `--codes`, `--audit-summary`, `--fields`; `terms --summary-only` (C7)
 5. [x] S4 — read-axis new surface: `search "<phrase>" [--match body|label|all]` (C3), `open --path REL` (C2), `resolve --with-body` (C4)
 6. [x] S5 — writer-axis `intent-template --op <kind> --target <E-id>` read-only command (W1), replacing the Python recipe in worker SKILL
-7. [ ] S6 — writer-axis `create_document` op-kind inside prepare/apply contour (§3) + precondition-semantics paragraph (skill + README)
+7. [x] S6 — writer-axis `create_document` op-kind inside prepare/apply contour (§3) + precondition-semantics paragraph (skill + README)
 8. [ ] S7 — command→layer ownership table (§2.5 / A3) in both tool READMEs + final prose-contract sweep; archive this task
 
 Archived task history: see `WIP-ARCHIVE.md` (repository root, implementation file; AGENTS.md §1.9 — moved out of the trailing `## Archived` section on 2026-12-17 when the archive exceeded ~50 entries).

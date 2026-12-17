@@ -52,8 +52,11 @@ read → prepare → chat approval → apply → caller-side transport commit
    envelope with exit 0 (ok) or 1 (refused). Default stdout is compact
    one-line JSON; `--pretty` switches to `indent=2` for human reading.
 2. **Author the intent.** Start from
-   `docassist intent-template --op <kind> --target <E-id>` (read-only): it
-   precomputes `precondition_hash`, `base_version` and `doc_id` from source.
+   `docassist intent-template --op <kind> --target <E-id>` (read-only; for
+   `--op create_document` the `--target` is the relative `.md` path of the new
+   document — see the canonical create example below): it
+   precomputes `precondition_hash`, `base_version` and `doc_id` from source
+   (`create_document` mints a fresh `doc_id` instead).
    Fill every `<FILL:` placeholder (`intent_id`, `summary`, `rationale`, the
    kind's required fields; position kinds default to `paragraph_ordinal: 0`,
    adjust as needed), set `annotation_reviewed` honestly, and save the JSON to
@@ -90,6 +93,8 @@ Top-level keys (no others accepted):
 `base_version` must equal the document's current version as reported by
 `list`/`open` (field `doc.version`); when the document carries no `@version`
 counter it is the string `"0"`. A mismatch refuses with `STALE_PRECONDITION`.
+A `create_document` intent instead carries `path` + `title` (and no
+`summary`) with `base_version` fixed at `"0"`.
 
 Op kinds and their required fields (each op also carries
 `precondition_hash`, `rationale`, and `annotation_reviewed`):
@@ -102,6 +107,17 @@ Op kinds and their required fields (each op also carries
 | `delete` | `{"element_id": "E-..."}` | — | removes the element |
 | `insert_after` | `{"parent_id": "E-.../D-..."}` | — | new element after a sibling |
 | `mint` | `{"parent_id": "..."}` | `label`, `annotation`, `body` | new element + fresh id |
+| `create_document` | `{}` | `body` | creates ONE new document; the intent is single-op and carries the create-only top-level keys `path` (relative `.md` under root) and `title`, and NO `summary` |
+
+**Precondition semantics differ between the two families.** The six element
+ops hash an EXISTING subtree — their precondition is "this tree still looks
+like this". `create_document` hashes the ABSENCE of its path: its
+precondition is "nothing lives at this path yet". `apply` re-checks that
+absence from the SOURCE files, so a file that appeared between `prepare` and
+`apply` refuses with `PATH_OCCUPIED` without writing; an `intent_id` already
+in the changelog refuses as `ALREADY_APPLIED`, and an owned `doc_id` refuses
+as `DOC_ID_TAKEN`. The digest-bound approval works identically for both
+families.
 
 `replace_annotation`, `rename_label`, and `mint` require
 `annotation_reviewed: true` in the op or `prepare` refuses with
@@ -126,12 +142,47 @@ concurrent edit) fails closed with `STALE_PRECONDITION` / `INTENT_MISMATCH`
 rather than writing something the operator never saw. Hand-written Python
 hash recipes are retired (slice S5): the command is the sanctioned way.
 
+For `create_document` the emitted hash is not a subtree hash at all: it
+proves the ABSENCE of the target path (`create_document_precondition_hash`
+over the relative path). The skeleton also mints a fresh `doc_id` for the new
+document — never reuse one from another intent.
+
 ### Intent digest
 
 `prepare` returns `intent_digest` bound to the delivered intent plus its
 declared hashes. Pass that exact value to `apply --digest`. Editing the
 intent after prepare, or any change under a precondition, breaks the recompute
 and refuses — so approval always covers exactly what apply executes.
+
+### Canonical example: creating a new document (slice S6)
+
+The sanctioned create_document sequence (E1: exactly two write-path calls):
+
+```bash
+# 1. Skeleton: mints a fresh doc_id, pins the path-absence hash.
+docassist intent-template --op create_document --target docs/guides/new.md \
+  --root R --corpus C --pretty          # -> intent skeleton on stdout
+
+# 2. Fill every <FILL: placeholder (intent_id, title, rationale, body)
+#    and save OUTSIDE the corpus, e.g. scratch/create.json.
+
+# 3. Prepare: verifies the path is free and the doc_id fresh; writes nothing.
+docassist prepare --root R --corpus C --intent scratch/create.json
+#    -> report.summary_lines + report.intent_digest
+
+# 4. Show summary_lines to the operator; wait for chat approval.
+
+# 5. Apply: re-checks everything from source, writes the document atomically
+#    (metadata line adjacent under the H1, @version: 1) + changelog record.
+docassist apply --root R --corpus C --intent scratch/create.json \
+  --digest <HEX>                        # -> changed_paths [doc, changelog]
+
+# 6. The caller commits exactly those paths as ONE atomic git commit.
+```
+
+If the path was taken in the meantime, step 5 refuses with `PATH_OCCUPIED`
+and writes nothing — re-run step 1 with a different path (the recovery `next`
+says so) and take a fresh approval.
 
 ## Topology operations (operator commands, not intents)
 
@@ -163,6 +214,9 @@ with weakened arguments; surface the refusal to the operator.
 | `STALE_PRECONDITION` | base_version or an op hash drifted | re-read, rebuild the intent |
 | `ANNOTATION_UNREVIEWED` | an annotation/label/mint op not reviewed | review the annotation, set the flag |
 | `DOC_ID_MISSING` | `intent-template` target's owning document carries no `@id` | add an `@id` to the owning document, then retry |
+| `PATH_INVALID` | `create_document` target path malformed (absolute, `..`, no `.md`, …) | use a relative markdown path under the corpus root, retry the template |
+| `PATH_OCCUPIED` | a file appeared at the create path since the intent was authored | pick a different path or remove the competitor, re-run template + prepare |
+| `DOC_ID_TAKEN` | the create intent's `doc_id` is already owned in the corpus | re-run `intent-template --op create_document` (mints a fresh id), re-prepare |
 | `INCONSISTENT` | integrity gate: stamped intent has no record anywhere in the changelog | escalate; do not force |
 | `INDEX_STALE` | cache diverged from files | run `reindex`, retry the read |
 | `OUT_OF_CORPUS` / cross-corpus | id resolves outside the corpus | fix `--corpus-root` map or the reference |

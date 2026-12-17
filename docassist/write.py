@@ -78,7 +78,8 @@ import subprocess
 import tempfile
 
 from .aliases import walk_alias
-from .intent import intent_digest, mint_report_id, subtree_hash, validate_intent
+from .intent import (create_document_precondition_hash, intent_digest,
+                     mint_report_id, subtree_hash, validate_intent)
 from .mint import mint_id
 from .read import (
     _audit_entry,
@@ -91,8 +92,159 @@ from .read import (
     _invalid_class_map_envelope,
     _parse_s1c_args,
     _reference_findings_with_dupes_for_doc,
+    DOC_ID_TAKEN,
+    PATH_OCCUPIED,
     scan_corpus,
 )
+
+#: Slice S6 (W2): the single-op create gate discriminator — schema-clean
+#: intents carrying it take the dedicated create branch everywhere.
+_CREATE_KIND = "create_document"
+
+
+def _is_create(intent: dict) -> bool:
+    """True when the (schema-clean) intent is a single-op create intent."""
+    return intent["ops"][0].get("op") == _CREATE_KIND
+
+
+def _create_take(root: str, rel: str, doc_matches: list) -> bool:
+    """True when *rel* exists on disk under *root* OR any scanned document
+    already lives there (the PATH_OCCUPIED gate of the create branch)."""
+    if os.path.exists(os.path.join(root, *rel.split("/"))):
+        return True
+    return any(r == rel for r, _result in doc_matches)
+
+
+def _create_check_prepare(root: str, corpus: str, intent: dict) -> dict | None:
+    """Prepare-side create gates: DOC_ID_TAKEN then PATH_OCCUPIED. Returns
+    the refusal ENVELOPE or None when the id is fresh and the path free."""
+    doc_id = intent["doc_id"]
+    rel = intent["path"]
+    scan = scan_corpus(root, corpus)
+    if scan.out_of_corpus_error is not None:
+        return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
+    doc_matches = [(r, res) for r, res in scan.documents
+                   if res.document is not None and res.document.id == doc_id]
+    if doc_matches:
+        return _error_envelope(
+            root, corpus, DOC_ID_TAKEN,
+            f"Document identifier '{doc_id}' is already owned by a live "
+            f"document under root '{root}'; a create_document intent must "
+            "name a fresh identifier",
+        )
+    if _create_take(root, rel, doc_matches):
+        return _error_envelope(
+            root, corpus, PATH_OCCUPIED,
+            f"Cannot create '{rel}': a file already exists at that path under "
+            f"root '{root}'; create_document requires the path to be free",
+        )
+    return None
+
+
+def _create_check_apply(root: str, corpus: str, intent: dict):
+    """Apply-side create gates with the target-task gate order (DOC_ID_TAKEN
+    then PATH_OCCUPIED — the heal arm skips both callers). Raises
+    :class:`_GateError`; returns nothing when the id is fresh and the path
+    free."""
+    doc_id = intent["doc_id"]
+    rel = intent["path"]
+    scan = scan_corpus(root, corpus)
+    if scan.out_of_corpus_error is not None:
+        raise _GateError("OUT_OF_CORPUS", scan.out_of_corpus_error)
+    doc_matches = [(r, res) for r, res in scan.documents
+                   if res.document is not None and res.document.id == doc_id]
+    if doc_matches:
+        raise _GateError(
+            DOC_ID_TAKEN,
+            f"Document identifier '{doc_id}' is already owned by a live "
+            f"document under root '{root}'; a create_document intent must "
+            "name a fresh identifier",
+        )
+    if _create_take(root, rel, doc_matches):
+        raise _GateError(
+            PATH_OCCUPIED,
+            f"Cannot create '{rel}': a file already exists at that path under "
+            f"root '{root}'; create_document requires the path to be free",
+        )
+
+
+def _create_heal_verdict(root: str, cl_path: str, doc_id: str, rel: str,
+                         intent: dict) -> tuple[bool, str | None]:
+    """The four checkable conditions of the CREATE crash state
+    (:func:`_crash_fix_verdict`'s element twin — the per-op resolve loop is
+    SKIPPED because the create target is ``{}``):
+
+    1. the parsed document at *root/rel* carries ``@id == doc_id``,
+    2. its stamp reads EXACTLY ``applied <intent_id>``,
+    3. its version really moved on (not None/""/"0"),
+    4. the changelog carries NO record of the intent.
+
+    Returns ``(heal_mode, current_version)``; *current_version* is the moved-
+    on version string when condition 3 was evaluated. ALREADY_APPLIED keeps
+    winning via condition 4 (record present => never a heal).
+    """
+    doc = _create_load_doc(root, rel)
+    if doc is None or doc.id != doc_id:
+        return False, None
+    current_version = doc.version if doc.version not in (None, "") else "0"
+    if _extract_applied_intent_id(doc.changelog) != intent["intent_id"]:
+        return False, current_version
+    if current_version in ("0",):
+        return False, current_version
+    if _changelog_has_intent(cl_path, intent["intent_id"]):
+        return False, current_version
+    return True, current_version
+
+
+def _create_load_doc(root: str, rel: str):
+    """Parsed document at *root/rel*, or None (missing/unreadable/no id).
+
+    Strictly the parser's verdict (slice S6 adjudication): the canonical
+    create layout keeps the metadata line ADJACENT below the H1, so
+    :func:`docassist.tree.parse_document` reads ``@id``/``@version``/
+    ``@changelog`` normally — the heal-arm forensics need NO reading beyond
+    the document contract itself. Strictly in-memory; nothing on disk is
+    touched."""
+    from .tree import parse_document
+
+    full = os.path.join(root, *rel.split("/"))
+    try:
+        with open(full, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    parsed = parse_document(text, path=rel.replace(os.sep, "/"))
+    return parsed.document
+
+
+def _create_summary_line(op: dict, title: str, rel: str, rationale: str) -> str:
+    """Report summary line of a create op: ``create document '<title>' at
+    <path> — <rationale>`` (single op; cap trivially satisfied)."""
+    head = f"create document '{title}' at {rel}"
+    return f"{head} — {rationale}".rstrip(" ")
+
+
+def _create_doc_text(intent: dict) -> str:
+    """Exact canonical bytes-shape text of the brand-new document:
+    ``# title``, metadata line (canonical field order) ADJACENT below the H1,
+    blank, body paragraphs blank-separated, exactly ONE trailing newline at
+    EOF. The metadata line MUST be the line directly under the heading: the
+    strict parser (tree.read_metadata) reads it nowhere else, so a blank-line
+    separation would leave the created document's @id unparsed — permanently
+    unaddressable — and blind the integrity gate / fix arm to its own stamp."""
+    op = intent["ops"][0]
+    meta_fields = {"id": intent["doc_id"],
+                   "version": "1",
+                   "changelog": f"applied {intent['intent_id']}"}
+    ordered = {n: meta_fields[n] for n in _DOC_FIELD_ORDER if n in meta_fields}
+    lines = [f"# {intent['title']}", _build_metadata_line(ordered), ""]
+    for para in _split_paragraphs(op.get("body", "")):
+        if lines and lines[-1] != "":
+            lines.append("")
+        lines.extend(para)
+    while lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(lines) + "\n"
 
 #: Cap of human-readable lines in a change report (contract: <= 7).
 SUMMARY_LINE_CAP = 7
@@ -293,9 +445,18 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
     integrity = _check_integrity(root, corpus, scan, changelog=cl_path)
     heal_mode = False
     if integrity is not None:
+        # Slice S6 (W2): the CREATE heal arm is the twin of the element fix
+        # arm below — same in-process-only precedent (``changelog is None``),
+        # asked ONLY when the shared integrity gate armed. The canonical
+        # create layout stamps ADJACENT under the H1, so the scan sees the
+        # stamp exactly like every element crash: no second, gate-blind ask
+        # is needed (or wanted).
         if changelog is None:
-            healed_env = _prepare_fix_arm_env(
-                root, corpus, intent, scan, cl_path, mapping, foreign_or_error)
+            healed_env = (_prepare_create_fix_arm_env(root, corpus, intent, cl_path)
+                          if _is_create(intent)
+                          else _prepare_fix_arm_env(
+                              root, corpus, intent, scan, cl_path, mapping,
+                              foreign_or_error))
             if healed_env is not None:
                 return healed_env
         return integrity
@@ -303,6 +464,70 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
     stale = _check_freshness(root, corpus)
     if stale is not None:
         return stale
+
+    # Slice S6 (W2): the create branch — a single-op create_document intent
+    # never resolves a target document (it has none yet); it runs its own
+    # gate order DOC_ID_TAKEN → PATH_OCCUPIED → base_version → hash and
+    # answers the identical envelope shape with create-shaped report values.
+    if _is_create(intent):
+        refusal = _create_check_prepare(root, corpus, intent)
+        if refusal is not None:
+            return refusal
+        rel = intent["path"]
+        declared = intent["ops"][0]["precondition_hash"]
+        actual = create_document_precondition_hash(rel)
+        if intent["base_version"] != "0":
+            return _error_envelope(
+                root, corpus, "STALE_PRECONDITION",
+                f"base_version '{intent['base_version']}' does not match the "
+                "current document version '0'; a new document has no version "
+                "history (base_version must be '0')",
+            )
+        if declared != actual:
+            return _error_envelope(
+                root, corpus, "STALE_PRECONDITION",
+                f"Precondition hash of '{rel}' does not match the source tree "
+                f"(expected '{declared}', computed '{actual}'): the path is "
+                "not free exactly as the intent declares",
+            )
+        op = intent["ops"][0]
+        entry = {
+            "change_kind": "create_document",
+            "id": intent["doc_id"],
+            "kind": "DOC",
+            "label": intent["title"],
+            "one_line": op.get("rationale")
+                        or f"creates document '{intent['title']}'",
+        }
+        preconditions = [{"path": rel, "precondition_hash": declared}]
+        digest = intent_digest(intent, [{"path": rel, "hash": declared}])
+        drift_entries = _uncommitted_drift_findings(root, [
+            os.path.relpath(cl_path, root).replace(os.sep, "/")])
+        audit_entries = list(drift_entries)
+        unaddressed = sorted({e["code"] for e in drift_entries})
+        report = {
+            "report_id": mint_report_id(),
+            "corpus": corpus,
+            "doc_id": intent["doc_id"],
+            "doc_version_before": "0",
+            "doc_version_after": "1",
+            "elements": [entry],
+            "summary_lines": [_create_summary_line(
+                op, intent["title"], rel, op.get("rationale") or "")][:SUMMARY_LINE_CAP],
+            "audit": {"findings": audit_entries, "unaddressed": unaddressed},
+            "preconditions": preconditions,
+            "intent_digest": digest,
+            "status": "prepared",
+        }
+        return {
+            "ok": True,
+            "corpus": {"label": corpus, "root": root},
+            "index": {"status": "fresh"},
+            "report": report,
+            "audit": audit_entries,
+            # Prepare writes NOTHING anywhere (identical to the element path).
+            "changed_paths": [],
+        }
 
     # Step 3./decision 4. Resolve doc_id to exactly ONE live document. A
     # malformed metadata line in the target file kills its @id, so a PARSE_ERROR
@@ -548,6 +773,11 @@ def _crash_fix_verdict(doc, intent: dict, scan, cl_path: str):
         return False, current_version
     if _changelog_has_intent(cl_path, intent_id):
         return False, current_version
+    # Slice S6 (W2): a create op has target {} — there is nothing to resolve;
+    # the heal conditions 1-4 carry the whole verdict (apply's create branch
+    # re-proves the stamp against its own path before healing).
+    if intent["ops"][0].get("op") == "create_document":
+        return True, current_version
     for op in intent["ops"]:
         target = op["target"]
         identifier = target.get("element_id") or target.get("parent_id")
@@ -637,6 +867,66 @@ def _prepare_fix_arm_env(root: str, corpus: str, intent: dict, scan,
         "doc_version_after": current_version,
         "elements": elements,
         "summary_lines": _prepare_summary_lines(intent, op_targets, True),
+        "audit": {"findings": audit_entries, "unaddressed": unaddressed},
+        "preconditions": preconditions,
+        "intent_digest": digest,
+        "status": "prepared",
+    }
+    return {
+        "ok": True,
+        "corpus": {"label": corpus, "root": root},
+        "index": {"status": "fresh"},
+        "report": report,
+        "audit": audit_entries,
+    }
+
+
+def _prepare_create_fix_arm_env(root: str, corpus: str, intent: dict,
+                                cl_path: str):
+    """Ordinary prepare ok=true report over a CREATE healable crash state, or
+    None when this is simply not a create-crash candidate.
+
+    The create twin of :func:`_prepare_fix_arm_env` (element precedent kept:
+    in-process callers only). Conditions are the four of
+    :func:`_create_heal_verdict` (the per-op resolve loop never runs — the
+    create target is ``{}``). DOC_ID_TAKEN/PATH_OCCUPIED are SKIPPED here:
+    the document legitimately exists on this branch. base_version stays
+    UNCHECKED (the document already moved on); versions are pinned at the
+    CURRENT one ("1" for every normal crash) because no second bump ever
+    happens; the digest recomputes from the DECLARED create preimage exactly
+    like apply's gate-7 formulation.
+    """
+    rel = intent["path"]
+    heal_mode, current_version = _create_heal_verdict(
+        root, cl_path, intent["doc_id"], rel, intent)
+    if not heal_mode:
+        return None
+    declared = intent["ops"][0]["precondition_hash"]
+    version = current_version or "1"
+    op = intent["ops"][0]
+    entry = {
+        "change_kind": "create_document",
+        "id": intent["doc_id"],
+        "kind": "DOC",
+        "label": intent["title"],
+        "one_line": op.get("rationale")
+                    or f"creates document '{intent['title']}'",
+    }
+    preconditions = [{"path": rel, "precondition_hash": declared}]
+    digest = intent_digest(intent, [{"path": rel, "hash": declared}])
+    drift_entries = _uncommitted_drift_findings(root, [
+        os.path.relpath(cl_path, root).replace(os.sep, "/")])
+    audit_entries = list(drift_entries)
+    unaddressed = sorted({e["code"] for e in drift_entries})
+    report = {
+        "report_id": mint_report_id(),
+        "corpus": corpus,
+        "doc_id": intent["doc_id"],
+        "doc_version_before": version,
+        "doc_version_after": version,
+        "elements": [entry],
+        "summary_lines": [_create_summary_line(
+            op, intent["title"], rel, op.get("rationale") or "")][:SUMMARY_LINE_CAP],
         "audit": {"findings": audit_entries, "unaddressed": unaddressed},
         "preconditions": preconditions,
         "intent_digest": digest,
@@ -1062,6 +1352,13 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
     if scan.out_of_corpus_error is not None:
         raise _GateError("OUT_OF_CORPUS", scan.out_of_corpus_error)
     cl_path = _default_changelog_path(root, corpus) if changelog is None else changelog
+
+    # Slice S6 (W2): a single-op create_document intent leaves this function
+    # for its dedicated branch — every existing element gate above and below
+    # stays byte-for-byte unchanged for the six element kinds.
+    if _is_create(intent):
+        return _apply_create_checked(root, corpus, intent, digest, class_map,
+                                     corpus_roots, cl_path)
 
     def _drift_rel_paths(target_rel):
         """Rel paths of the S3c drift probe: target document (when resolved)
@@ -1542,6 +1839,293 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
     }
 
 
+def _apply_create_checked(root: str, corpus: str, intent: dict, digest: str,
+                          class_map, corpus_roots, cl_path: str) -> dict:
+    """Apply half of the create branch (slice S6/W2).
+
+    Gate order per target-task §apply: integrity with the CREATE heal arm →
+    cache gate → CLASS_MAP_INVALID → ALREADY_APPLIED (outranks everything
+    below it) → DOC_ID_TAKEN → PATH_OCCUPIED (both skipped on the heal arm)
+    → digest → base_version → declared hash. Normal apply writes TWO files
+    atomically like the element path (the new document through ONE
+    ``_atomic_write_bytes`` after ``os.makedirs`` of its parent, then the
+    changelog record); the heal arm appends ONLY the missing record and
+    refreshes a pre-existing cache when one existed. Every refusal above the
+    write phase leaves NOTHING written anywhere. The schema/review gates ran
+    already in :func:`_apply_checked` (create is not review-obligatory)."""
+    rel = intent["path"]
+
+    # Gate 3 (integrity) with the create heal arm — same shared helper, same
+    # placement as the element path. The canonical create layout stamps
+    # ADJACENT under the H1, so the scan sees it and the gate arms on the real
+    # crash state exactly like for element intents — no gate-blind second ask.
+    scan = scan_corpus(root, corpus)
+    integrity = _check_integrity(root, corpus, scan, changelog=cl_path)
+    heal_mode = False
+    heal_version = None
+    if integrity is not None:
+        if os.path.exists(os.path.join(root, *rel.split("/"))):
+            heal_mode, heal_version = _create_heal_verdict(
+                root, cl_path, intent["doc_id"], rel, intent)
+        if not heal_mode:
+            raise _GateError("INCONSISTENT", integrity["error"]["message"])
+
+    # Cache gate. On the heal arm it is SKIPPED too: the planted crash-state
+    # tree legitimately carries whatever cache it had (a sibling-corpus test
+    # fixture builds one over the whole root), and the create heal verdict is
+    # proven from the SOURCE files alone — the element path instead relies on
+    # its unchanged-file hashes passing the very same check.
+    if not heal_mode:
+        stale = _check_freshness(root, corpus)
+        if stale is not None:
+            raise _GateError(stale["error"]["code"],
+                             stale["error"]["message"])
+
+    mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
+    if mapping is None:
+        raise _GateError("CLASS_MAP_INVALID", foreign_or_error["message"])
+
+    # ALREADY_APPLIED — the durable record needle check, element logic reused
+    # VERBATIM; it outranks every create-specific refusal below it.
+    record_hits: list[str] = []
+    needle = f"intent {intent['intent_id']}"
+    if os.path.isfile(cl_path):
+        with open(cl_path, encoding="utf-8") as fh:
+            for line in fh:
+                if needle in line and line.lstrip().startswith("-"):
+                    record_hits.append(line.rstrip("\n"))
+    if record_hits:
+        raise _GateError(
+            "ALREADY_APPLIED",
+            f"Intent '{intent['intent_id']}' already appears in the changelog "
+            f"record '{record_hits[0]}'; the change was applied before and is "
+            "never re-applied",
+        )
+
+    op = intent["ops"][0]
+    declared = op["precondition_hash"]
+
+    if heal_mode:
+        version = heal_version or "1"
+    else:
+        # Gates 6–7 (skipped on the heal arm: the document legitimately
+        # exists there) ...
+        _create_check_apply(root, corpus, intent)
+        current_version = "0"
+
+        # Gate 8: the digest — intent as delivered + the DECLARED create
+        # preimage (element wording preserved verbatim).
+        fresh_digest = intent_digest(intent, [{"path": rel, "hash": declared}])
+        if fresh_digest != digest:
+            raise _GateError(
+                "INTENT_MISMATCH",
+                f"The provided intent digest '{digest}' does not match the freshly "
+                f"recomputed digest '{fresh_digest}' over the current source tree "
+                "and the intent as delivered; the corpus or the intent changed "
+                "since prepare ran",
+            )
+
+        # Gate 9: base_version must be "0" — a new document has no history.
+        if intent["base_version"] != "0":
+            raise _GateError(
+                "STALE_PRECONDITION",
+                f"base_version '{intent['base_version']}' does not match the "
+                "current document version '0'; a new document has no version "
+                "history (base_version must be '0')",
+            )
+
+        # Gate 10: declared precondition hash vs the path-absence twin.
+        actual = create_document_precondition_hash(rel)
+        if declared != actual:
+            raise _GateError(
+                "STALE_PRECONDITION",
+                f"Precondition hash of '{rel}' does not match the source tree "
+                f"(expected '{declared}', computed '{actual}'): the path is "
+                "not free exactly as the intent declares",
+            )
+        version = current_version
+
+    entry = {
+        "change_kind": "create_document",
+        "id": intent["doc_id"],
+        "kind": "DOC",
+        "label": intent["title"],
+        "one_line": op.get("rationale") or f"creates document '{intent['title']}'",
+    }
+    elements = [entry]
+    preconditions = [{"path": rel, "precondition_hash": declared}]
+    if not heal_mode:
+        fresh_digest = intent_digest(intent, [{"path": rel, "hash": declared}])
+
+    def _refresh_existing_cache() -> str:
+        """Rebuild the index cache ONLY when it existed before (D-S3-7/A),
+        using the same deterministic feed reindex uses."""
+        from .index import build_index_data, collect_files, write_index
+        from .read import _iter_elements
+        from .tree import parse_document
+
+        if not os.path.isfile(_cache_file(root)):
+            return "absent"
+        files = collect_files(root)
+        entries: list[tuple[str, dict]] = []
+        for file_rel, file_digest in (files or {}).items():
+            full = os.path.join(root, *file_rel.split("/"))
+            try:
+                with open(full, encoding="utf-8") as fh:
+                    text = fh.read()
+            except OSError:
+                entries.append((file_rel, {"content_hash": file_digest,
+                                           "doc_id": None, "ids": [],
+                                           "replaces": []}))
+                continue
+            parsed = parse_document(text, path=file_rel)
+            if parsed.document is None:
+                entries.append((file_rel, {"content_hash": file_digest,
+                                           "doc_id": None, "ids": [],
+                                           "replaces": []}))
+                continue
+            ids: list[str] = []
+            replaces: list[str] = []
+            for el in _iter_elements(parsed.document):
+                if el.id is not None:
+                    ids.append(el.id)
+                replaces.extend(el.replaces)
+            entries.append((file_rel, {"content_hash": file_digest,
+                                       "doc_id": parsed.document.id,
+                                       "ids": ids, "replaces": replaces}))
+        write_index(root, build_index_data(root, corpus, entries))
+        return "refreshed"
+
+    if heal_mode:
+        # Crash completion: the stamped document IS the post-apply artifact —
+        # NO rewrite, NO version bump. ONE changelog record lands through the
+        # SAME atomic append helper; v_before == v_after == the moved-on
+        # version; base_version stays unchecked. The record digest is
+        # recomputed from the DECLARED create preimage (mirrors prepare's
+        # healed report so the round trip carries one stable digest).
+        fresh_digest = intent_digest(intent, [{"path": rel, "hash": declared}])
+        summary_text = (f"created document '{intent['title']}' at {rel} — "
+                        f"{op.get('rationale') or ''}").rstrip()
+        record = _changelog_record(intent["intent_id"], fresh_digest,
+                                   intent["doc_id"], version, version,
+                                   intent["doc_id"], summary_text)
+        _append_changelog(cl_path, corpus, record)
+        cache_status = _refresh_existing_cache()
+
+        findings: list = []
+        drift_entries = _uncommitted_drift_findings(
+            root, [os.path.relpath(cl_path, root).replace(os.sep, "/")])
+        audit_entries = [_audit_entry(f) for f in findings] + drift_entries
+        unaddressed = sorted({f.code for f in findings
+                              if f.severity == "advisory"}
+                             | {e["code"] for e in drift_entries})
+        report = {
+            "report_id": mint_report_id(),
+            "corpus": corpus,
+            "doc_id": intent["doc_id"],
+            "doc_version_before": version,
+            "doc_version_after": version,
+            "elements": elements,
+            "summary_lines": [
+                _summary_line_applied(op, None) for op in intent["ops"]
+            ][:SUMMARY_LINE_CAP],
+            "audit": {"findings": audit_entries, "unaddressed": unaddressed},
+            "preconditions": preconditions,
+            "intent_digest": fresh_digest,
+            "status": "applied",
+        }
+        return {
+            "ok": True,
+            "corpus": {"label": corpus, "root": root},
+            "index": {"status": "fresh"},
+            "report": report,
+            "audit": audit_entries,
+            "changed_paths": [os.path.relpath(cl_path, root).replace(os.sep, "/")]
+                             + ([_cache_rel()] if cache_status == "refreshed"
+                                else []),
+            "applied": {
+                "changed": 0,
+                "changelog": os.path.relpath(cl_path, root).replace(os.sep, "/"),
+                "cache": cache_status,
+                "fix": "changelog-completed",
+            },
+        }
+
+    # WRITE phase begins here; from now on every internal error must still
+    # leave zero partial state.
+    target_full = os.path.join(root, *rel.split("/"))
+    doc_bytes = _create_doc_text(intent).encode("utf-8")
+    os.makedirs(os.path.dirname(target_full), exist_ok=True)
+    _atomic_write_bytes(target_full, doc_bytes)
+
+    summary_text = (f"created document '{intent['title']}' at {rel} — "
+                    f"{op.get('rationale') or ''}").rstrip()
+    record = _changelog_record(intent["intent_id"], fresh_digest,
+                               intent["doc_id"], "0", "1",
+                               intent["doc_id"], summary_text)
+    _append_changelog(cl_path, corpus, record)
+    changed = len(doc_bytes)
+    cache_status = _refresh_existing_cache()
+
+    # Post-apply audit: the NEW document now exists — parse findings plus
+    # advisory reference/duplicate findings through the same helper pattern.
+    post_scan = scan_corpus(root, corpus)
+    owning_post = next((result for r, result in post_scan.documents
+                        if r == rel), None)
+    extra = (_reference_findings_with_dupes_for_doc(
+        rel, owning_post, corpus, mapping, post_scan, foreign_or_error)
+        if owning_post is not None else [])
+    findings = list(owning_post.findings) + extra if owning_post is not None \
+        else list(extra)
+    drift_entries = _uncommitted_drift_findings(root, _create_drift_rels(
+        root, rel, cl_path))
+    audit_entries = [_audit_entry(f) for f in findings] + drift_entries
+    unaddressed = sorted({f.code for f in findings if f.severity == "advisory"}
+                         | {e["code"] for e in drift_entries})
+
+    report = {
+        "report_id": mint_report_id(),
+        "corpus": corpus,
+        "doc_id": intent["doc_id"],
+        "doc_version_before": "0",
+        "doc_version_after": "1",
+        "elements": elements,
+        "summary_lines": [_create_summary_line(
+            op, intent["title"], rel, op.get("rationale") or "")][:SUMMARY_LINE_CAP],
+        "audit": {"findings": audit_entries, "unaddressed": unaddressed},
+        "preconditions": preconditions,
+        "intent_digest": fresh_digest,
+        "status": "applied",
+    }
+    return {
+        "ok": True,
+        "corpus": {"label": corpus, "root": root},
+        "index": {"status": "fresh"},
+        "report": report,
+        "audit": audit_entries,
+        "changed_paths": [rel,
+                          os.path.relpath(cl_path, root).replace(os.sep, "/")]
+                         + ([_cache_rel()] if cache_status == "refreshed"
+                            else []),
+        "applied": {
+            "changed": changed,
+            "changelog": os.path.relpath(cl_path, root).replace(os.sep, "/"),
+            "cache": cache_status,
+        },
+    }
+
+
+def _create_drift_rels(root: str, rel: str, cl_path: str) -> list[str]:
+    """Rel paths of the create post-apply drift probe: the new document plus
+    the per-corpus changelog."""
+    rels = [rel]
+    try:
+        rels.append(os.path.relpath(cl_path, root).replace(os.sep, "/"))
+    except ValueError:  # pragma: no cover — different drives (Windows)
+        pass
+    return rels
+
+
 def _cache_file(root: str) -> str:
     """Canonical cache file path (kept local to avoid a module-level cycle)."""
     from .index import cache_path
@@ -1569,6 +2153,11 @@ def _summary_line_applied(op: dict, element) -> str:
     rationale = op.get("rationale") or ""
     if kind == "mint":
         return f"minted a new section ({op.get('label', '')}) — {rationale}".rstrip()
+    if kind == "create_document":
+        # Slice S6 (W2): create has no pre-existing element subject; the title
+        # and path ride the intent top level (the op itself carries neither).
+        head = "created document"
+        return f"{head} — {rationale}".rstrip(" ")
     subject = f"'{element.label}'" if element is not None and element.label else (
         f"'{op['target'].get('element_id')}'"
     )
