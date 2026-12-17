@@ -12,8 +12,8 @@ Companion docs in the same package tree:
   governed corpus (phases, polygon validation, atomic cutover, rollback).
 - [`skills/docassist-worker/SKILL.md`](skills/docassist-worker/SKILL.md) —
   the Worker agent skill that drives the write path (intent authoring,
-  precondition-hash recipe, refusal handling). Drop it into the host's
-  skills directory to register it.
+  precondition-hash via `intent-template`, refusal handling). Drop it into
+  the host's skills directory to register it.
 
 ## Prerequisites
 
@@ -122,6 +122,7 @@ envelope (exit 1), never a usage error. The full contract is in
 | `terms` | derived term coverage: glossary vocabulary, backlinks, unmarked occurrences (`--summary-only`: counters only, no `terms` array) |
 | `reindex` | rebuild `<root>/.docassist/index.json` (heals `INDEX_STALE`) |
 | `mint` | fresh identifiers, no writes |
+| `intent-template` | read-only intent skeleton `--op {replace_body\|replace_annotation\|insert_after\|delete\|rename_label\|mint} --target ID`: `precondition_hash`, `base_version` and `doc_id` precomputed from source; remaining fields are `<FILL:` placeholders, `annotation_reviewed` always `false`; missing/bogus flags → argparse exit 2 |
 | `prepare` / `apply` | the two write-path operations over an element-intent (`--intent <path>` JSON; `apply` also takes `--digest <hex>`) |
 | `move` / `split` / `merge` | operator topology operations (cross-corpus move; document split into N files; merge N into one) |
 

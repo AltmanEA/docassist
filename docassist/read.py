@@ -97,6 +97,7 @@ from typing import Any, Optional
 from .aliases import walk_alias
 from .classify import ClassMapError, classify_path, parse_class_map
 from .index import build_index_data, check_cache, collect_files, write_index
+from .intent import subtree_hash
 from .metadata import ID_RE
 from .references import SCANNED_CLASSES, find_reference_findings
 from .terms import build_vocabulary, collect_term_stats, find_term_findings
@@ -193,6 +194,10 @@ _RECOVERY_MAP: dict[str, dict[str, str]] = {
         "next": "drop either --id or --path so only one selector remains, or "
                 "pass the identifier owned by the document at the given path "
                 "and retry",
+    },
+    # Slice S5 (W1): an intent can address only an id-carrying document.
+    "DOC_ID_MISSING": {
+        "next": "add '@id' to the owning document, then retry 'intent-template'",
     },
 }
 
@@ -1513,3 +1518,147 @@ def resolve(root: str, corpus: str, identifier: str, *, class_map=(), corpus_roo
     resolved_element, rel = terminal_entries[0]
     status = "current" if walk_result.kind == "current" else "alias"
     return _success(resolved_element, rel, status, walk_result.chain, current)
+
+
+# ---------------------------------------------------------------------------
+# intent_template (slice S5/W1): emit a ready element-intent skeleton
+# ---------------------------------------------------------------------------
+
+#: Position kinds target the PARENT (``{parent_id, paragraph_ordinal}``); every
+#: other op kind targets an existing element directly (``{element_id}``).
+_POSITION_KINDS = frozenset({"insert_after", "mint"})
+
+#: Per-kind required-field placeholders beyond ``rationale``, in emitted key
+#: order — twin of :data:`docassist.intent._REQUIRED_BY_KIND` plus the fixed
+#: placeholder literals of target-task.md §step 5 (plain non-empty strings so
+#: the skeleton is schema-valid before filling).
+_TEMPLATE_PLACEHOLDERS: dict[str, tuple[tuple[str, str], ...]] = {
+    "replace_body": (("body", "<FILL: new body text>"),),
+    "replace_annotation": (("annotation", "<FILL: new annotation>"),),
+    "insert_after": (),
+    "delete": (),
+    "rename_label": (("label", "<FILL: new label>"),),
+    "mint": (
+        ("label", "<FILL: new section label>"),
+        ("annotation", "<FILL: annotation>"),
+        ("body", "<FILL: new element body>"),
+    ),
+}
+
+
+def intent_template(root: str, corpus: str, op_kind: str, identifier: str, *,
+                    class_map=(), corpus_roots=()) -> dict:
+    """Emit the element-intent skeleton for one *op_kind* over *identifier*.
+
+    The mechanical twin of what ``prepare`` recomputes: the *identifier*
+    resolves EXACTLY through :func:`docassist.write._resolve_within` (imported
+    LOCALLY inside this function — declared deviation to keep the module-level
+    read↔write import cycle out; retired inputs land on their terminal
+    successor), and every kind's ``precondition_hash`` is
+    :func:`~docassist.intent.subtree_hash` of the RESOLVED element — mint and
+    insert_after hash their PARENT subtree (write.py Step 6 precedent: the new
+    element has no identity yet). ``base_version`` twins prepare's
+    ``current_version`` rule (an absent/empty ``@version`` counts as ``"0"``).
+
+    Gate order identical to :func:`open_element`/:func:`search_corpus`:
+    CLASS_MAP_INVALID before any scan, then OUT_OF_CORPUS, integrity
+    (INCONSISTENT), INDEX_STALE. Id malformedness is data (the
+    ``_invalid_id_envelope`` twin), never a usage error. Ok envelope keys are
+    exactly ``ok, corpus, intent, index, audit`` with ``index =
+    {"status": "fresh"}`` and ``audit`` ALWAYS ``[]`` (mechanical, computes no
+    findings — ``search`` precedent). ``annotation_reviewed`` stays ``false``
+    for EVERY kind: pre-setting ``true`` would launder the review obligation
+    of the three review-obligatory kinds. Read-only: writes nothing anywhere.
+    """
+    # 0. Invalid class-map entry: rejected before any scan; audit stays [].
+    mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
+    if mapping is None:
+        assert isinstance(foreign_or_error, dict)
+        return _invalid_class_map_envelope(
+            root, corpus, foreign_or_error["message"]
+        )
+
+    # 1. Malformed identifier: the resolve twin envelope verbatim (data, exit 1).
+    if not ID_RE.match(identifier):
+        return _invalid_id_envelope(root, corpus, identifier)
+
+    scan = scan_corpus(root, corpus)
+    if scan.out_of_corpus_error is not None:
+        return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
+
+    # 1a. Integrity gate (S3c): after OUT_OF_CORPUS, BEFORE the cache gate.
+    integrity = _check_integrity(root, corpus, scan)
+    if integrity is not None:
+        return integrity
+
+    # 1b. Index-cache gate (S2), after the OUT_OF_CORPUS check.
+    stale = _check_freshness(root, corpus)
+    if stale is not None:
+        return stale
+
+    # 2. Resolution THROUGH prepare's own resolver (local import — the
+    # declared twinning rule): failure tuples ride standard refusals with
+    # prepare's byte-twin messages/candidates.
+    from .write import _resolve_within
+
+    resolution = _resolve_within(scan.by_id, scan.alias_map, identifier)
+    if isinstance(resolution[0], str):
+        code, message = resolution[0], resolution[1]
+        candidates = resolution[2] if len(resolution) > 2 else None
+        return _error_envelope(root, corpus, code, message, candidates)
+    element, owner_rel = resolution
+
+    # 3. Owning document = root of the parent chain (parents linked locally —
+    # scan_corpus does not link them; the _chain-consumer pattern above does).
+    owning_doc = next((result.document for r, result in scan.documents
+                       if r == owner_rel), None)
+    if owning_doc is not None:
+        _link_parents(owning_doc)
+    chain = _chain(element)
+    owning_element = chain[0] if chain else owning_doc
+    if owning_element is None or owning_element.id is None:
+        return _error_envelope(
+            root, corpus, "DOC_ID_MISSING",
+            f"Document at '{owner_rel}' carries no @id; an intent cannot "
+            "address it — assign an @id to the document first",
+        )
+
+    # 4. base_version twins write.py prepare's current_version normalization.
+    base_version = (owning_element.version
+                    if owning_element.version not in (None, "") else "0")
+
+    # 5. One op object: shared fields, then the kind placeholders, then
+    # annotation_reviewed LAST (always false — see docstring).
+    precondition_hash = subtree_hash(element)
+    if op_kind in _POSITION_KINDS:
+        # The resolved element IS the parent: position kinds never carry
+        # element_id; ordinal 0 is the mechanical default the worker may adjust.
+        target = {"parent_id": element.id, "paragraph_ordinal": 0}
+    else:
+        # Terminal resolved id: retired inputs already landed on their successor.
+        target = {"element_id": element.id}
+    op: dict[str, Any] = {
+        "op": op_kind,
+        "target": target,
+        "precondition_hash": precondition_hash,
+        "rationale": "<FILL: why this change>",
+    }
+    for key, placeholder in _TEMPLATE_PLACEHOLDERS[op_kind]:
+        op[key] = placeholder
+    op["annotation_reviewed"] = False
+
+    # 6./7. Skeleton + ok envelope with the exact pinned key orders.
+    return {
+        "ok": True,
+        "corpus": {"label": corpus, "root": root},
+        "intent": {
+            "intent_id": "<FILL: unique intent id>",
+            "corpus": corpus,
+            "doc_id": owning_element.id,
+            "base_version": base_version,
+            "summary": "<FILL: one-line human summary>",
+            "ops": [op],
+        },
+        "index": {"status": "fresh"},
+        "audit": [],
+    }

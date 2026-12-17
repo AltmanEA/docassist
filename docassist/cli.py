@@ -12,6 +12,8 @@ Usage:
     python3 -m docassist reindex  --root DIR --corpus LABEL
     python3 -m docassist mint     --root DIR --corpus LABEL --kind doc|element [--count N]
     python3 -m docassist prepare  --root DIR --corpus LABEL --intent FILE [flags]
+    python3 -m docassist intent-template --op KIND --target ID
+                                 --root DIR --corpus LABEL        [flags]
     python3 -m docassist move     --root SRC --corpus L1 --doc ID --to-root DST
                                  --to-corpus L2 [--to-path REL] [--changelog P]
                                  [--to-changelog P]
@@ -64,6 +66,13 @@ JSON or not a JSON object yields the ``MALFORMED_INTENT`` envelope with exit
 optional ``--changelog PATH`` names the exempt per-corpus document of
 D-S3-1/A (default ``<root>/CHANGELOGS/<corpus>.md``); S3a accepts it without
 acting on it. ``prepare`` writes NOTHING anywhere.
+
+Slice S5 subcommand: ``intent-template`` emits the ready element-intent
+skeleton for ONE op (writer-axis W1): ``--op`` rides argparse choices over
+:data:`docassist.intent.OP_KINDS` and ``--target`` is a D-/E- identifier —
+missing/bogus values of either stay usage errors (exit 2), while id
+malformedness is data refused in the library (ID_UNRESOLVED, exit 1, twin
+``resolve``). See :func:`docassist.read.intent_template`; nothing is written.
 
 Slice S4b subcommand: ``move`` relocates ONE document between two corpora —
 explicit operator operation (D-S4-1/A), no digest flow (peer of ``reindex``/
@@ -121,9 +130,11 @@ import os
 import sys
 
 from .index import check_cache
+from .intent import OP_KINDS
 from .mint import mint_id
-from .read import (list_documents, open_element, open_path, outline, reindex,
-                   resolve, scan_corpus, search_corpus, terms_report)
+from .read import (intent_template, list_documents, open_element, open_path,
+                   outline, reindex, resolve, scan_corpus, search_corpus,
+                   terms_report)
 
 # Repository defaults applied only when zero --class-map flags are given.
 DEFAULT_CLASS_MAP = ("CHANGELOGS=exempt", "sessions=decision-record")
@@ -708,6 +719,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_s1c_flags(prepare_p)
 
+    intent_template_p = add_sub(
+        "intent-template",
+        help=(
+            "Emit the element-intent skeleton for one op kind: precondition "
+            "hash, base_version and owning doc_id computed from source; "
+            "remaining fields are '<FILL:' placeholders (read-only)."
+        ),
+    )
+    intent_template_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    intent_template_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
+    intent_template_p.add_argument(
+        "--op", required=True, choices=OP_KINDS,
+        help=(
+            "Element-intent operation kind: one of " +
+            "|".join(OP_KINDS) + "."
+        ),
+    )
+    intent_template_p.add_argument(
+        "--target", required=True, metavar="ID",
+        help=(
+            "Target identifier (D-/E-...): an existing element, or a position "
+            "kind's parent; retired ids land on their terminal successor."
+        ),
+    )
+    _add_s1c_flags(intent_template_p)
+
     apply_p = add_sub(
         "apply",
         help="Apply a verified element-intent: one atomic write + changelog record.",
@@ -1068,6 +1111,15 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
             return _search_phrase_invalid(args.root, args.corpus, args.phrase)
         return search_corpus(
             args.root, args.corpus, args.phrase, match=args.match,
+            class_map=class_map, corpus_roots=corpus_roots,
+        )
+    if args.command == "intent-template":
+        # Slice S5 (W1): no CLI-layer fail-fast here — --op rides argparse
+        # choices (exit 2), --target is argparse-required (exit 2), and id
+        # malformedness is a DATA refusal inside the library (ID_UNRESOLVED,
+        # twin resolve). Same flag threading as search.
+        return intent_template(
+            args.root, args.corpus, args.op, args.target,
             class_map=class_map, corpus_roots=corpus_roots,
         )
     if args.command == "resolve":

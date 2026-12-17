@@ -51,8 +51,13 @@ read → prepare → chat approval → apply → caller-side transport commit
    `terms`. These are strictly read-only, never touch git, and print a JSON
    envelope with exit 0 (ok) or 1 (refused). Default stdout is compact
    one-line JSON; `--pretty` switches to `indent=2` for human reading.
-2. **Author the intent.** Build an element-intent JSON (schema below) and
-   save it to a file outside the corpus (e.g. a session scratch dir).
+2. **Author the intent.** Start from
+   `docassist intent-template --op <kind> --target <E-id>` (read-only): it
+   precomputes `precondition_hash`, `base_version` and `doc_id` from source.
+   Fill every `<FILL:` placeholder (`intent_id`, `summary`, `rationale`, the
+   kind's required fields; position kinds default to `paragraph_ordinal: 0`,
+   adjust as needed), set `annotation_reviewed` honestly, and save the JSON to
+   a file outside the corpus (e.g. a session scratch dir).
 3. **Prepare.** `docassist prepare --root R --corpus C --intent <path>`
    validates the intent, recomputes every precondition hash against the
    SOURCE files, and returns the change report (`summary_lines`, per-op
@@ -103,34 +108,23 @@ Op kinds and their required fields (each op also carries
 `ANNOTATION_UNREVIEWED` — you must have actually reviewed the annotation
 against the edited body (staleness is an accepted risk the operator judges).
 
-### Computing `precondition_hash` (the D-S3-3 recipe)
+### Getting `precondition_hash` (the `intent-template` command)
 
 The precondition hash is the canonical subtree hash of the target element as
-it exists NOW. Compute it from the source file, never guessed:
+it exists NOW. Never compute it by hand: `docassist intent-template --op
+<kind> --target <E-id>` emits it, precomputed from source through the exact
+resolver and hash function `apply` re-checks (`docassist.intent.subtree_hash`
+over the resolved element; `mint`/`insert_after` hash their PARENT subtree —
+the new element has no identity yet), together with the current
+`base_version` (absent `@version` → `"0"`) and the owning `doc_id`. Start
+every intent from its skeleton and fill the `<FILL:` placeholders. A retired
+`--target` lands on its terminal successor; an owner document without `@id`
+refuses with `DOC_ID_MISSING`.
 
-```python
-from docassist import parse_document
-from docassist.intent import subtree_hash
-
-def element_hash(doc_text: str, element_id: str) -> str:
-    result = parse_document(doc_text)
-    def walk(el):
-        if el.id == element_id:
-            return el
-        for child in el.children:
-            hit = walk(child)
-            if hit is not None:
-                return hit
-        return None
-    element = walk(result.document)
-    return subtree_hash(element)   # sha256 hex of the canonical subtree JSON
-```
-
-`subtree_hash` is exported through the `docassist.intent` module and is the
-exact function `apply` re-checks. Because `apply` recomputes every hash from
-source, a stale hash (or any concurrent edit) fails closed with
-`STALE_PRECONDITION` / `INTENT_MISMATCH` rather than writing something the
-operator never saw.
+Because `apply` recomputes every hash from source, a stale hash (or any
+concurrent edit) fails closed with `STALE_PRECONDITION` / `INTENT_MISMATCH`
+rather than writing something the operator never saw. Hand-written Python
+hash recipes are retired (slice S5): the command is the sanctioned way.
 
 ### Intent digest
 
@@ -168,6 +162,7 @@ with weakened arguments; surface the refusal to the operator.
 | `INTENT_MISMATCH` | digest no longer matches intent + tree | re-run prepare, re-confirm, retry |
 | `STALE_PRECONDITION` | base_version or an op hash drifted | re-read, rebuild the intent |
 | `ANNOTATION_UNREVIEWED` | an annotation/label/mint op not reviewed | review the annotation, set the flag |
+| `DOC_ID_MISSING` | `intent-template` target's owning document carries no `@id` | add an `@id` to the owning document, then retry |
 | `INCONSISTENT` | integrity gate: stamped intent has no record anywhere in the changelog | escalate; do not force |
 | `INDEX_STALE` | cache diverged from files | run `reindex`, retry the read |
 | `OUT_OF_CORPUS` / cross-corpus | id resolves outside the corpus | fix `--corpus-root` map or the reference |

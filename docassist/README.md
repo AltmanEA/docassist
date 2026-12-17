@@ -88,9 +88,11 @@ are never transformed by these flags. `terms --summary-only` drops only the
 ## The flow: read → prepare → chat approval → apply → caller-side commit
 
 1. **Read.** Inspect the corpus through the read operations (`list`, `open`,
-   `resolve`, `outline`, `search`, `terms`). Reads are strictly read-only and
-   never invoke git. `open` answers by exact id or by a relative document path
-   (with an optional `--id` / `--section` element selector inside that file).
+   `resolve`, `outline`, `search`, `terms`, `intent-template`). Reads are
+   strictly read-only and never invoke git. `open` answers by exact id or by
+   a relative document path (with an optional `--id` / `--section` element
+   selector inside that file). `intent-template` emits the element-intent
+   skeleton for one op with its precondition hash precomputed (see below).
 2. **Prepare.** `docassist.write.prepare(root, corpus, intent)` validates the
    intent schema, resolves every target by exact id against the SOURCE files,
    recomputes every per-op `precondition_hash`, checks annotation review, and
@@ -244,6 +246,26 @@ selector forms are `--id` alone | `--path` alone | `--path + --id` |
 element's body as the LAST key of the `element` object on ok envelopes — one
 call where `resolve`→`open` used to take two. Without the flag the output is
 byte-identical to the library form, and refusals are never transformed.
+
+## Intent skeleton: `intent-template` (slice S5)
+
+`intent-template --op <kind> --target <E-id>` is a read-only skeleton emitter
+for ONE element-intent op. It computes from SOURCE exactly what `prepare`
+later re-verifies — the `precondition_hash` (via the very resolver and
+`subtree_hash` `prepare` re-checks; `mint`/`insert_after` hash the resolved
+PARENT subtree, the new element having no identity yet), the current
+`base_version` (an absent `@version` counts as `"0"`) and the owning
+`doc_id` — and returns a schema-valid skeleton whose remaining fields are
+`<FILL: …>` placeholders you complete: `intent_id`, `summary`, `rationale`
+plus the kind's required fields (`body` / `annotation` / `label`).
+`annotation_reviewed` is always emitted `false`: the review obligation of the
+annotation/label/mint kinds is yours to discharge, never pre-set by the tool.
+The ok envelope is `ok, corpus, intent, index, audit` with `audit` ALWAYS
+`[]`. A malformed `--target` id is the `ID_UNRESOLVED` refusal and an
+owner document without `@id` is `DOC_ID_MISSING` (exit 1, data refusals with
+the standard recovery shape); missing or bogus `--op` / `--target` flags are
+argparse usage errors (exit 2). Position targets default to
+`paragraph_ordinal: 0`, which you may adjust.
 
 ## Term-usage scan: the `terms` subcommand and term audit codes (slice S1d)
 
