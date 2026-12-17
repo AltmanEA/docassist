@@ -131,6 +131,9 @@ class CliFlagsFixture(unittest.TestCase):
 
 class TestDefaultClassMapApplied(CliFlagsFixture):
     def test_no_flags_uses_default_changelog_exempt_and_session_decision_record(self):
+        # S3 note: this test's intent is class reporting from documents[]; the
+        # bare list envelope already carries it (audit no longer included), so
+        # no flag change was needed here.
         proc = run_cli("list", "--root", self.root, "--corpus", self.corpus)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         env = json.loads(proc.stdout)
@@ -209,9 +212,11 @@ Foreign content providing a live id for cross-corpus references.
 Clone body citing foreign-only token {foreign_only_id}.
 """)
         
+        # S3: audit[] is no longer default — pass --audit to preserve this
+        # test's intent (it asserts the audit CONTENT of the cross-corpus run).
         proc = run_cli(
             "list", "--root", self.root, "--corpus", self.corpus,
-            "--corpus-root", f"OTHER={other}",
+            "--corpus-root", f"OTHER={other}", "--audit",
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         env = json.loads(proc.stdout)
@@ -273,9 +278,10 @@ Clone body making the token resolvable locally.
 Same id again on the foreign side.
 """
         write(os.path.join(other, "both.md"), both_foreign)
+        # S3: --audit preserves the audit-content intent of this primary-wins probe.
         proc = run_cli(
             "list", "--root", self.root, "--corpus", self.corpus,
-            "--corpus-root", f"OTHER={other}",
+            "--corpus-root", f"OTHER={other}", "--audit",
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         env = json.loads(proc.stdout)

@@ -173,6 +173,7 @@ with weakened arguments; surface the refusal to the operator.
 | `OUT_OF_CORPUS` / cross-corpus | id resolves outside the corpus | fix `--corpus-root` map or the reference |
 | `MALFORMED_INTENT` | intent fails schema | read the violation path in the message, fix |
 | `PROFILE_INVALID` | profile file malformed/unreadable (bad JSON, unknown key, wrong type) | fix or remove the profile; explicit flags override it |
+| `LIST_FLAGS_INVALID` | `--codes`/`--fields` misuse (empty list, >5 or unknown field names) | fix the offending flag (domains: non-empty codes; 1–5 names from id\|label\|path\|version\|status\|annotation\|class) |
 | `MOVE_COLLISION` | move target already exists | escalate |
 | `UNCOMMITTED_DRIFT` | advisory: target files dirty in git | never blocks; inform the operator |
 
@@ -180,9 +181,13 @@ Exit codes: `0` ok, `1` refused envelope, `2` argparse usage error.
 
 ## Audit reads
 
-`outline`, `list`, `open`, `resolve`, `terms` carry an `audit` array of
+`outline`, `open`, `resolve`, `terms` carry an `audit` array of
 advisory findings (dangling reference, cross-corpus reference, term without
-an entry, deprecated term, malformed marker). They never block. Report
+an entry, deprecated term, malformed marker). `list` does NOT: a bare `list`
+omits the `audit` key entirely — pass `--audit` when the audit axis is
+needed, `--codes CODE,…` for a targeted filtered audit, `--audit-summary`
+for a cheap `code:count` triage, or `--fields id,path,…` (≤5 names) for a
+compact cold-start catalogue. They never block. Report
 advisory findings to the operator at the approval moment — ignored advisory
 findings let defects accumulate silently (an accepted concept risk).
 

@@ -1,4 +1,4 @@
-"""Thin CLI for the docassist read operations (slice S1/S1b/S1c/S2) plus the
+"""Thin CLI for the docassist read operations (slice S1/S1b/S1c/S2/S3) plus the
 read-only ``prepare`` of slice S3a.
 
 Usage:
@@ -73,6 +73,23 @@ changelog (see :mod:`docassist.move`). ``changed_paths`` in its envelope is
 an OBJECT keyed by corpus label with rel paths relative to their own roots —
 the caller's commit manifest (D-S4-3/A); docassist itself never commits.
 
+Slice S3 adds the delivery flags (C5/C7, CLI layer only — the library keeps
+raw semantics): bare ``list`` OMITS the ``audit`` key entirely; ``--quiet`` is
+the explicit form of that default (pure no-op); ``--audit`` restores the full
+library ``audit[]`` (today's S2 default byte-for-byte); ``--codes CODE,...``
+(repeatable, comma lists union) filters the audit array to entries whose code
+is in the union — filtered wins over ``--audit``, unknown codes are legal
+(empty audit); ``--audit-summary`` adds the mechanically counted
+code→count dict of the FULL audit (never of the ``--codes`` filter),
+first-occurrence key order; ``--fields F,...`` (repeatable, union) projects
+every ``documents[]`` entry onto at most five distinct keys of
+``id,label,path,version,status,annotation,class`` in canonical order.
+Misused ``--codes``/``--fields`` values are data misuse: the
+``LIST_FLAGS_INVALID`` envelope (exit 1), never argparse exit 2. Ok-envelope
+key order keeps the audit family last (after ``index``); refusals are never
+transformed. ``terms --summary-only`` drops the ``terms`` array only —
+``summary``, the ``audit`` echo and every refusal stay untouched.
+
 Prints the response envelope to stdout as COMPACT JSON (slice S1 §2.4 AC1:
 ``separators=(",", ":")``, ``ensure_ascii=False``, exactly one trailing
 newline); the global ``--pretty`` flag switches to ``indent=2`` with
@@ -95,6 +112,158 @@ from .read import (list_documents, open_element, outline, reindex, resolve,
 
 # Repository defaults applied only when zero --class-map flags are given.
 DEFAULT_CLASS_MAP = ("CHANGELOGS=exempt", "sessions=decision-record")
+
+# Slice S3 (C5): canonical seven document keys — also the projection order of
+# ``--fields`` regardless of the request order inside each comma list.
+CANON_DOC_KEYS = ("id", "label", "path", "version", "status", "annotation", "class")
+
+#: Distinct-field cap for one ``--fields`` projection (target-task §C5).
+MAX_LIST_FIELDS = 5
+
+
+def _split_flag_list(values) -> tuple[str, ...]:
+    """Split repeated comma-separated flag *values* into stripped tokens.
+
+    Repeated flags union in first-appearance order; empty segments drop out so
+    ``"a,,b"`` and a bare ``""`` behave the same way — an all-empty input is
+    what tells the caller the list itself was empty.
+    """
+    items: list[str] = []
+    seen: set[str] = set()
+    for value in values or ():
+        for token in str(value).split(","):
+            token = token.strip()
+            if token and token not in seen:
+                seen.add(token)
+                items.append(token)
+    return tuple(items)
+
+
+def _list_flags_error(corpus: str, message: str) -> dict:
+    """LIST_FLAGS_INVALID refusal envelope (slice S3 C5): data misuse, exit 1.
+
+    The corpus echo is NULL — the defect lives in the flags themselves, not
+    in any corpus; ``index.fresh`` and ``audit: []`` come from the shared
+    :func:`docassist.read._error_envelope`, the recovery rides its single
+    ``next`` entry for this code.
+    """
+    from .read import _error_envelope
+
+    return _error_envelope(None, None, "LIST_FLAGS_INVALID", message)
+
+
+def _validate_list_flags(args: argparse.Namespace) -> dict | None:
+    """Validate the S3 delivery flags BEFORE any library call (fail fast).
+
+    Returns the LIST_FLAGS_INVALID envelope on misuse, else None: an empty
+    ``--codes``/``--fields`` list, more than MAX_LIST_FIELDS distinct
+    ``--fields`` names or an unknown field name. Unknown CODES stay legal
+    (the filter simply matches nothing); every defect exits 1 with the
+    refusal envelope — messages name the offending flag, never argparse
+    usage exit 2.
+    """
+    fields_raw = getattr(args, "fields", None)
+    if fields_raw is not None:
+        fields = _split_flag_list(fields_raw)
+        if not fields:
+            return _list_flags_error(
+                args.corpus,
+                f"--fields carries no non-empty name; pass a comma-separated "
+                f"subset of {'|'.join(CANON_DOC_KEYS)} "
+                f"(at most {MAX_LIST_FIELDS} distinct)",
+            )
+        if len(fields) > MAX_LIST_FIELDS:
+            return _list_flags_error(
+                args.corpus,
+                f"--fields asks for {len(fields)} distinct names, more than "
+                f"the limit of {MAX_LIST_FIELDS}; valid domain: "
+                f"{'|'.join(CANON_DOC_KEYS)}",
+            )
+        unknown = [f for f in fields if f not in CANON_DOC_KEYS]
+        if unknown:
+            return _list_flags_error(
+                args.corpus,
+                f"--fields names unknown document key(s) "
+                f"{', '.join(repr(u) for u in unknown)}; valid domain: "
+                f"{'|'.join(CANON_DOC_KEYS)}",
+            )
+    codes_raw = getattr(args, "codes", None)
+    if codes_raw is not None and not _split_flag_list(codes_raw):
+        return _list_flags_error(
+            args.corpus,
+            "--codes carries no non-empty audit code; supply at least one "
+            "finding code per comma-separated segment (an unknown code is "
+            "legal — it merely filters the audit to [])",
+        )
+    return None
+
+
+def _project_documents(documents: list[dict], fields: tuple[str, ...]) -> list[dict]:
+    """Project every entry onto *fields* in CANON_DOC_KEYS order (S3 C5)."""
+    return [{key: doc[key] for key in CANON_DOC_KEYS if key in set(fields)}
+            for doc in documents]
+
+
+def _filter_audit(audit: list[dict], codes: tuple[str, ...]) -> list[dict]:
+    """Keep full audit entries whose code sits in *codes*, original order."""
+    allowed = set(codes)
+    return [entry for entry in audit if entry["code"] in allowed]
+
+
+def _count_audit_codes(audit: list[dict]) -> dict[str, int]:
+    """Mechanical code→count map of the FULL audit; key order = first occurrence."""
+    counts: dict[str, int] = {}
+    for entry in audit:
+        counts[entry["code"]] = counts.get(entry["code"], 0) + 1
+    return counts
+
+
+def _list_delivery_env(env: dict, args: argparse.Namespace) -> dict:
+    """Transform a list ok-envelope per the S3 delivery flags (CLI layer).
+
+    Refusals pass through untouched (never gain/lose keys); on ok envelopes
+    the ``audit`` family is rebuilt AFTER the library call: default drops the
+    key entirely, ``--quiet`` is the explicit default (no-op), ``--codes``
+    filters (and wins over ``--audit``), ``--audit-summary`` counts the FULL
+    library audit, ``--fields`` projects documents in canonical order. Final
+    key order: ok, corpus, documents, index, then audit / audit_summary.
+    """
+    if not env.get("ok"):
+        return env
+
+    fields = _split_flag_list(getattr(args, "fields", None))
+    codes = _split_flag_list(getattr(args, "codes", None))
+    want_audit = bool(getattr(args, "audit", False)) or bool(codes)
+    want_summary = bool(getattr(args, "audit_summary", False))
+
+    documents = _project_documents(env["documents"], fields) if fields \
+        else env["documents"]
+    transformed: dict = {
+        "ok": env["ok"],
+        "corpus": env["corpus"],
+        "documents": documents,
+        "index": env["index"],
+    }
+    if want_audit:
+        transformed["audit"] = (
+            _filter_audit(env["audit"], codes) if codes else env["audit"]
+        )
+    if want_summary:
+        # Orthogonal axes: the summary always counts the FULL library audit,
+        # regardless of the --codes filter riding alongside it.
+        transformed["audit_summary"] = _count_audit_codes(env["audit"])
+    return transformed
+
+
+def _terms_summary_only_env(env: dict) -> dict:
+    """Drop the ``terms`` array from a terms ok-envelope (slice S3 C7).
+
+    Everything else stays verbatim — ``summary``, the ``audit`` echo ``[]``
+    and every refusal path keeps its exact shape; absent flag = untouched.
+    """
+    if not env.get("ok"):
+        return env
+    return {key: value for key, value in env.items() if key != "terms"}
 
 
 def _merge_class_map(explicit, profile_map=()) -> tuple[str, ...]:
@@ -240,6 +409,45 @@ def build_parser() -> argparse.ArgumentParser:
         help="Corpus label; may come from .docassist/profile.json."
     )
     _add_s1c_flags(list_p)
+    # Slice S3 (C5) delivery flags — ordinary (never profile-supplied) flags.
+    list_p.add_argument(
+        "--quiet", action="store_true",
+        help=(
+            "Explicit form of the default delivery (pure no-op): bare output "
+            "omits the audit key entirely."
+        ),
+    )
+    list_p.add_argument(
+        "--audit", action="store_true",
+        help=(
+            "Include the full library audit[] array in the ok envelope "
+            "(the pre-S3 default)."
+        ),
+    )
+    list_p.add_argument(
+        "--codes", action="append", default=None, metavar="CODE[,CODE...]",
+        help=(
+            "Keep only audit entries whose code is in this comma-separated "
+            "list (repeatable; lists union); filtered wins over --audit. An "
+            "unknown code is legal and yields an empty audit."
+        ),
+    )
+    list_p.add_argument(
+        "--audit-summary", action="store_true", dest="audit_summary",
+        help=(
+            "Add audit_summary: a code->count map of the FULL library audit "
+            "(first-occurrence key order), independent of any --codes filter."
+        ),
+    )
+    list_p.add_argument(
+        "--fields", action="append", default=None, metavar="F1,F2,...",
+        help=(
+            "Project every documents[] entry onto this comma-separated "
+            "subset (repeatable; sets union) of id|label|path|version|"
+            "status|annotation|class, at most 5 distinct names, emitted in "
+            "canonical key order."
+        ),
+    )
 
     terms_p = add_sub(
         "terms",
@@ -257,6 +465,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Corpus label; may come from .docassist/profile.json."
     )
     _add_s1c_flags(terms_p)
+    terms_p.add_argument(
+        "--summary-only", action="store_true", dest="summary_only",
+        help=(
+            "Omit the terms array from the ok envelope, keeping summary, "
+            "index and the audit echo unchanged."
+        ),
+    )
 
     open_p = add_sub(
         "open", help="Open one element (document/L1/L2) by its ID."
@@ -657,13 +872,25 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
             class_map=class_map, corpus_roots=corpus_roots,
         )
     if args.command == "list":
-        return list_documents(
+        # Slice S3 (C5): flag misuse is data, not usage — validate BEFORE the
+        # library call (fail fast; list is read-only anyway). The ok envelope
+        # is then transformed per the delivery flags; refusals ride through.
+        invalid = _validate_list_flags(args)
+        if invalid is not None:
+            return invalid
+        env = list_documents(
             args.root, args.corpus, class_map=class_map, corpus_roots=corpus_roots
         )
+        return _list_delivery_env(env, args)
     if args.command == "terms":
-        return terms_report(
+        env = terms_report(
             args.root, args.corpus, class_map=class_map, corpus_roots=corpus_roots
         )
+        # Slice S3 (C7): --summary-only drops only the terms array of an ok
+        # envelope; refusals keep their exact shape either way.
+        if getattr(args, "summary_only", False):
+            return _terms_summary_only_env(env)
+        return env
     if args.command == "open":
         return open_element(
             args.root, args.corpus, args.id,

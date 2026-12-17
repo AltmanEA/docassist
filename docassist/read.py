@@ -139,6 +139,14 @@ _RECOVERY_MAP: dict[str, dict[str, str]] = {
         "next": "fix or remove the profile file (or pass a valid --profile "
                 "PATH) and retry; explicit --root/--corpus flags also override it",
     },
+    # Slice S3 (C5): data-like misuse of the list delivery flags — the message
+    # names the offending flag; recovery is a plain next action, exit 1.
+    "LIST_FLAGS_INVALID": {
+        "next": "correct the offending list flag named in the message and "
+                "retry (--codes: non-empty comma-separated finding codes; "
+                "--fields: 1-5 distinct names from id|label|path|version|"
+                "status|annotation|class)",
+    },
 }
 
 #: Fallback recovery for any refusal code outside :data:`_RECOVERY_MAP`.

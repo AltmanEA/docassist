@@ -318,7 +318,8 @@ class TestCrashRecoveryE2E(CliS3cFixture):
 
         # 6. The next read is fresh again, exit 0 — and no INCONSISTENT entry
         #    anywhere (the completed record satisfies the gate).
-        proc_after = run_cli("list", "--root", self.root, "--corpus", CORPUS)
+        # S3: --audit keeps the "no INCONSISTENT code" check non-vacuous.
+        proc_after = run_cli("list", "--root", self.root, "--corpus", CORPUS, "--audit")
         self.assertEqual(proc_after.returncode, 0, msg=proc_after.stderr)
         env_after = json.loads(proc_after.stdout)
         self.assertTrue(env_after["ok"])
@@ -438,7 +439,7 @@ class TestUncommittedDriftBatteryE2E(CliS3cFixture):
         with open(self.host_path(), "a", encoding="utf-8") as fh:
             fh.write("uncommitted drift on a clean-reading corpus\n")
         before = tree_snapshot(self.root)
-        proc = run_cli("list", "--root", self.root, "--corpus", CORPUS)
+        proc = run_cli("list", "--root", self.root, "--corpus", CORPUS, "--audit")
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         env = json.loads(proc.stdout)
         self.assertTrue(env["ok"])

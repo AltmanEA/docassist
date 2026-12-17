@@ -272,8 +272,10 @@ Code-span occurrence excluded: `corpus root` sits in backticks.
 class TestTermFindingsWiredIntoReads(CliTermsFixture):
     def test_list_envelope_carries_term_findings_in_deterministic_order(self):
         self.make_file("docs/host.md", HOST_WITH_TERM_FINDINGS)
+        # S3: --audit restores the full audit[] this test inspects; the default
+        # list envelope now omits the key entirely.
         proc = run_cli("list", "--root", self.root, "--corpus", self.corpus,
-                       *self.class_flags())
+                       *self.class_flags(), "--audit")
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         env = json.loads(proc.stdout)
         self.assertTrue(env["ok"])
@@ -329,8 +331,9 @@ class TestTermFindingsWiredIntoReads(CliTermsFixture):
 
     def test_live_only_host_produces_no_term_findings(self):
         self.make_file("docs/clean.md", CLEAN_HOST_DOC)
+        # S3: --audit keeps the scan real (vacuous emptiness is not evidence).
         proc = run_cli("list", "--root", self.root, "--corpus", self.corpus,
-                       *self.class_flags())
+                       *self.class_flags(), "--audit")
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         env = json.loads(proc.stdout)
         codes = {e["code"] for e in env["audit"]}
@@ -355,6 +358,7 @@ Body marks <dfn>ghost entry</dfn>, defined nowhere locally.
         proc = run_cli(
             "list", "--root", self.root, "--corpus", self.corpus,
             *self.class_flags(), "--corpus-root", f"OTHER={other_root}",
+            "--audit",  # S3: full audit[] required by this test's assertions
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         env = json.loads(proc.stdout)

@@ -117,7 +117,8 @@ envelope (exit 1), never a usage error. The full contract is in
 | Command | Purpose |
 |---|---|
 | `outline` / `list` / `open` / `resolve` | read path + structural audit (envelopes on stdout, exit 0/1) |
-| `terms` | derived term coverage: glossary vocabulary, backlinks, unmarked occurrences |
+| `list` delivery flags | `--audit` (full `audit[]`; a bare `list` omits the key), `--quiet` (explicit default, no-op), `--codes CODE,…` (filtered full audit, repeatable union), `--audit-summary` (`code:count` of the full audit), `--fields id,path,…` (≤5-field projection, canonical order); misuse → `LIST_FLAGS_INVALID` (exit 1) |
+| `terms` | derived term coverage: glossary vocabulary, backlinks, unmarked occurrences (`--summary-only`: counters only, no `terms` array) |
 | `reindex` | rebuild `<root>/.docassist/index.json` (heals `INDEX_STALE`) |
 | `mint` | fresh identifiers, no writes |
 | `prepare` / `apply` | the two write-path operations over an element-intent (`--intent <path>` JSON; `apply` also takes `--digest <hex>`) |

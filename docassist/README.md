@@ -54,6 +54,27 @@ malformed entry from ANY layer still answers the `CLASS_MAP_INVALID` envelope
 (exit 1), never a usage error. The merge lives in the CLI layer only; the
 library API keeps raw map semantics.
 
+**List delivery flags** (slice S3, CLI layer only — the library keeps raw
+semantics): a bare `list` omits the `audit` key ENTIRELY (the audit payload
+was 85.9% of the envelope by the spec model; measured 95.6% on the basis
+corpus), so the routine read is a compact catalogue. `--quiet` is the
+explicit form of that default (a pure no-op). `--audit` restores the full
+`audit[]` array — the audit-scenario flag. `--codes CODE,CODE,...`
+(repeatable; lists union) keeps only audit entries whose code is in the
+union, as full entries in original order; it implies the `audit` key and
+wins over `--audit`, and an unknown code is legal (the filter simply matches
+nothing). `--audit-summary` adds `audit_summary` — a mechanically counted
+`code → count` map of the FULL library audit (orthogonal to `--codes`), in
+first-occurrence key order. `--fields F1,F2,...` (repeatable; sets union)
+projects every `documents[]` entry onto at most 5 distinct names from
+`id|label|path|version|status|annotation|class`, always emitted in that
+canonical order. Misused `--codes`/`--fields` values are data, not usage:
+the `LIST_FLAGS_INVALID` envelope (exit 1, single-key `next` recovery),
+never argparse exit 2. Ok-envelope key order keeps the audit family last
+(`ok, corpus, documents, index`, then `audit` / `audit_summary`); refusals
+are never transformed by these flags. `terms --summary-only` drops only the
+`terms` array, keeping `summary`, the `audit` echo and every refusal intact.
+
 ## Actors
 
 | Actor | Role in the write flow |
