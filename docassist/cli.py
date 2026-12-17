@@ -6,8 +6,9 @@ Usage:
     python3 -m docassist outline  --root DIR --corpus LABEL --doc ID  [flags]
     python3 -m docassist list     --root DIR --corpus LABEL           [flags]
     python3 -m docassist terms    --root DIR --corpus LABEL           [flags]
-    python3 -m docassist open     --root DIR --corpus LABEL --id ID   [flags]
+    python3 -m docassist open     --root DIR --corpus LABEL (--id ID | --path REL) [flags]
     python3 -m docassist resolve  --root DIR --corpus LABEL --id ID   [flags]
+    python3 -m docassist search   "PHRASE"  --root DIR --corpus LABEL [--match SCOPE]
     python3 -m docassist reindex  --root DIR --corpus LABEL
     python3 -m docassist mint     --root DIR --corpus LABEL --kind doc|element [--count N]
     python3 -m docassist prepare  --root DIR --corpus LABEL --intent FILE [flags]
@@ -90,6 +91,20 @@ key order keeps the audit family last (after ``index``); refusals are never
 transformed. ``terms --summary-only`` drops the ``terms`` array only —
 ``summary``, the ``audit`` echo and every refusal stay untouched.
 
+Slice S4 adds the new read-axis surface (library side in :mod:`docassist.read`:
+:func:`~docassist.read.search_corpus`, :func:`~docassist.read.open_path`):
+``search PHRASE [--match body|label|all]`` returns mechanical phrase hits
+(``exact_hits`` case-sensitive, ``suggestive`` case-only; entries carry only
+``doc_id, element_id, path, line``; empty/whitespace-only phrases are the
+``SEARCH_PHRASE_INVALID`` envelope with the REAL corpus echo, checked BEFORE
+any library call; missing phrase and bogus ``--match`` stay usage errors);
+``open`` accepts the selector family ``--id`` alone | ``--path REL`` |
+``--path + --id`` | ``--path + --section LABEL`` — any other combination
+(including bare open) is the ``OPEN_SELECTORS_INVALID`` envelope (exit 1, null
+corpus echo), never argparse exit 2; ``resolve --with-body`` appends the
+terminal element's body string as the LAST key of an ok envelope's ``element``
+object (default output stays byte-identical; refusals are never transformed).
+
 Prints the response envelope to stdout as COMPACT JSON (slice S1 §2.4 AC1:
 ``separators=(",", ":")``, ``ensure_ascii=False``, exactly one trailing
 newline); the global ``--pretty`` flag switches to ``indent=2`` with
@@ -107,8 +122,8 @@ import sys
 
 from .index import check_cache
 from .mint import mint_id
-from .read import (list_documents, open_element, outline, reindex, resolve,
-                   scan_corpus, terms_report)
+from .read import (list_documents, open_element, open_path, outline, reindex,
+                   resolve, scan_corpus, search_corpus, terms_report)
 
 # Repository defaults applied only when zero --class-map flags are given.
 DEFAULT_CLASS_MAP = ("CHANGELOGS=exempt", "sessions=decision-record")
@@ -150,6 +165,85 @@ def _list_flags_error(corpus: str, message: str) -> dict:
     from .read import _error_envelope
 
     return _error_envelope(None, None, "LIST_FLAGS_INVALID", message)
+
+
+def _search_phrase_invalid(root, corpus: str, phrase: str) -> dict:
+    """SEARCH_PHRASE_INVALID refusal envelope (slice S4/C3): data misuse, exit 1.
+
+    The corpus echo carries the REAL resolved ``{label, root}``: the corpus
+    arguments are well-formed here — only the search phrase is bad data
+    (empty or whitespace-only). The check fails fast in the CLI layer BEFORE
+    any library call, so it outranks even the OUT_OF_CORPUS gate.
+    """
+    from .read import _error_envelope
+
+    return _error_envelope(
+        root, corpus, "SEARCH_PHRASE_INVALID",
+        f"The search phrase {phrase!r} carries no content; pass a phrase with "
+        "at least one non-whitespace character",
+    )
+
+
+def _open_selectors_invalid(args: argparse.Namespace) -> dict | None:
+    """OPEN_SELECTORS_INVALID refusal for every selector-misuse form (C2), else None.
+
+    Valid forms: ``--id`` alone (today's behavior), ``--path`` alone,
+    ``--path + --id``, ``--path + --section``. Everything else — ``--section``
+    without ``--path``, ``--id`` together with ``--section``, and bare open —
+    is data misuse checked fail-fast BEFORE any library call: exit-1 envelope
+    with a NULL corpus echo (the defect lives in the flags, not in any corpus);
+    never an argparse usage error. (Declared deviation: bare open previously
+    hit argparse ``required=True`` exit 2; slice S4 pins it to this envelope.)
+    """
+    from .read import _error_envelope
+
+    has_id = getattr(args, "id", None) is not None
+    has_path = getattr(args, "path", None) is not None
+    has_section = getattr(args, "section", None) is not None
+
+    violation: str | None = None
+    if has_section and not has_path:
+        violation = ("'--section' is a document-local selector and requires "
+                     "'--path'; it cannot stand alone")
+    elif has_id and has_section:
+        violation = ("'--id' and '--section' are alternative element selectors "
+                     "and cannot combine ('--section' additionally requires "
+                     "'--path')")
+    elif not has_id and not has_path:
+        violation = ("open needs exactly one selector: an element id "
+                     "('--id'), a relative document path ('--path', optionally "
+                     "with '--id' or '--section'), but none was given")
+
+    if violation is None:
+        return None
+    return _error_envelope(
+        None, None, "OPEN_SELECTORS_INVALID",
+        f"Invalid open selector combination: {violation}; valid forms are "
+        "--id alone, --path alone, --path + --id and --path + --section",
+    )
+
+
+def _resolve_with_body_env(env: dict, args: argparse.Namespace) -> dict:
+    """Inject the terminal element's body into a resolve ok-envelope (C4).
+
+    ``resolve --with-body`` on an OK envelope appends the key ``body`` LAST to
+    the ``element`` object (value: the terminal element's joined blocks — the
+    same string ``open`` would report for it). Without the flag, or on ANY
+    refusal, the envelope passes through byte-identical: refusals never gain
+    keys, and the default output keeps its exact shape.
+    """
+    if not env.get("ok"):
+        return env
+    from .read import element_body
+
+    body = element_body(args.root, args.corpus, args.id)
+    if body is None:
+        return env
+    element = dict(env["element"])
+    element["body"] = body
+    transformed = dict(env)
+    transformed["element"] = element
+    return transformed
 
 
 def _validate_list_flags(args: argparse.Namespace) -> dict | None:
@@ -474,7 +568,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     open_p = add_sub(
-        "open", help="Open one element (document/L1/L2) by its ID."
+        "open",
+        help="Open one element (document/L1/L2) by ID, or a document/section "
+             "by path (+ optional id/section selectors).",
     )
     open_p.add_argument(
         "--root", default=None, metavar="DIR",
@@ -484,7 +580,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--corpus", default=None, metavar="LABEL",
         help="Corpus label; may come from .docassist/profile.json."
     )
-    open_p.add_argument("--id", required=True, help="Element identifier (D-/E-...).")
+    # Slice S4 selector family: --id alone | --path | --path + --id |
+    # --path + --section. Selector validation is CLI-layer fail-fast (the
+    # OPEN_SELECTORS_INVALID envelope); argparse only guards flag syntax.
+    open_p.add_argument("--id", required=False, help="Element identifier (D-/E-...).")
+    open_p.add_argument(
+        "--path", default=None, metavar="REL",
+        help=(
+            "Relative path of the document inside the corpus root; opens the "
+            "document element alone, or combines with --id (the id must live "
+            "in that file) or --section (exact L1/L2 label)."
+        ),
+    )
+    open_p.add_argument(
+        "--section", default=None, metavar="LABEL",
+        help=(
+            "Exact L1/L2 section label inside the --path document (requires "
+            "--path; case-sensitive string equality, never a best-match)."
+        ),
+    )
     _add_s1c_flags(open_p)
 
     resolve_p = add_sub(
@@ -500,6 +614,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
     resolve_p.add_argument("--id", required=True, help="Identifier to resolve.")
     _add_s1c_flags(resolve_p)
+    resolve_p.add_argument(
+        "--with-body", action="store_true", dest="with_body",
+        help=(
+            "Append the terminal element's body string as the LAST key of its "
+            "element object on ok envelopes (refusals stay untouched; without "
+            "the flag the output is byte-identical to the library form)."
+        ),
+    )
+
+    search_p = add_sub(
+        "search",
+        help="Mechanical phrase search over every corpus element (hits only).",
+    )
+    search_p.add_argument(
+        "phrase", help=(
+            "Search phrase compared against element labels/bodies; empty or "
+            "whitespace-only phrases are refused SEARCH_PHRASE_INVALID (exit 1)."
+        ),
+    )
+    search_p.add_argument(
+        "--match", choices=("body", "label", "all"), default="body",
+        help=(
+            "Match scope: 'body' (default, own body blocks only), 'label' "
+            "(headings only), 'all' (union; each element keeps the best rank "
+            "any source achieves)."
+        ),
+    )
+    search_p.add_argument(
+        "--root", default=None, metavar="DIR",
+        help="Corpus root directory; may come from .docassist/profile.json."
+    )
+    search_p.add_argument(
+        "--corpus", default=None, metavar="LABEL",
+        help="Corpus label; may come from .docassist/profile.json."
+    )
+    _add_s1c_flags(search_p)
 
     reindex_p = add_sub(
         "reindex", help="Rebuild the index cache of the corpus root."
@@ -892,15 +1042,45 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
             return _terms_summary_only_env(env)
         return env
     if args.command == "open":
-        return open_element(
-            args.root, args.corpus, args.id,
+        # Slice S4 (C2): selector validation is CLI-layer fail-fast BEFORE any
+        # library call — every misuse form is the OPEN_SELECTORS_INVALID
+        # envelope (exit 1, null corpus echo), never argparse exit 2. The
+        # --id alone form keeps today's open_element behavior byte-for-byte.
+        invalid = _open_selectors_invalid(args)
+        if invalid is not None:
+            return invalid
+        if args.path is None:
+            return open_element(
+                args.root, args.corpus, args.id,
+                class_map=class_map, corpus_roots=corpus_roots,
+            )
+        return open_path(
+            args.root, args.corpus, args.path,
+            element_id=args.id, section=args.section,
+            class_map=class_map, corpus_roots=corpus_roots,
+        )
+    if args.command == "search":
+        # Slice S4 (C3): phrase validation precedes even the library gates
+        # (_validate_list_flags precedent) — an empty/whitespace-only phrase
+        # is data misuse with the REAL resolved corpus echo, exit 1. Missing
+        # positional phrases and bogus --match values stay argparse errors.
+        if not str(args.phrase).strip():
+            return _search_phrase_invalid(args.root, args.corpus, args.phrase)
+        return search_corpus(
+            args.root, args.corpus, args.phrase, match=args.match,
             class_map=class_map, corpus_roots=corpus_roots,
         )
     if args.command == "resolve":
-        return resolve(
+        env = resolve(
             args.root, args.corpus, args.id,
             class_map=class_map, corpus_roots=corpus_roots,
         )
+        # Slice S4 (C4): --with-body injects the terminal element's body as
+        # the LAST key of the element object on ok envelopes only; refusals
+        # ride through untouched and the default stays byte-identical.
+        if getattr(args, "with_body", False):
+            return _resolve_with_body_env(env, args)
+        return env
     raise SystemExit(f"unknown subcommand: {args.command}")  # pragma: no cover
 
 

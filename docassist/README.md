@@ -88,7 +88,9 @@ are never transformed by these flags. `terms --summary-only` drops only the
 ## The flow: read → prepare → chat approval → apply → caller-side commit
 
 1. **Read.** Inspect the corpus through the read operations (`list`, `open`,
-   `resolve`, `outline`). Reads are strictly read-only and never invoke git.
+   `resolve`, `outline`, `search`, `terms`). Reads are strictly read-only and
+   never invoke git. `open` answers by exact id or by a relative document path
+   (with an optional `--id` / `--section` element selector inside that file).
 2. **Prepare.** `docassist.write.prepare(root, corpus, intent)` validates the
    intent schema, resolves every target by exact id against the SOURCE files,
    recomputes every per-op `precondition_hash`, checks annotation review, and
@@ -209,6 +211,39 @@ the destination side as part of the same atomic commit.
 `split_document(root, corpus, doc_id, plan_path=..., changelog=...)` splits ONE old document into N>=2 new files within a single root. Its success envelope's `changed_paths` is a plain LIST (not an object like move): `[old_rel, *new_rels, <changelog rel>]`, with `.docassist/index.json` appended last ONLY if the index cache existed BEFORE split ran (absent caches are never created). Re-running the identical split after a crash converges via the changelog marker—the second invocation sees the record exists and returns byte-stable results without rewriting documents. The caller commits exactly those paths as one atomic commit per side (root-relative POSIX paths).
 
 `merge_documents(root, corpus, into_id, from_ids=[...], changelog=...)` absorbs N>=2 documents INTO one survivor. Survivor metadata gains absorbed ids in @replaces (deduped), bumps @version by +1 (absent counts '0'), and appends every L1 section from all absorbed files BYTE-EXACTLY IN FROM_IDS ORDER. Absorbed files are removed. Success envelope `changed_paths` includes the survivor rel, each absorbed file's rel (pre-deletion location), and changelog rel—cache appended similarly. Crash-convergence: if sections are already present AND absorbed files are gone, a "record lost" half-state re-run APPENDS ONLY THE RECORD LINE without touching survivor bytes or version again. Both split and merge refuse with MALFORMED_PLAN for duplicate flags, out-of-corpus gates, and other violations that must write NOTHING anywhere.
+
+## Phrase search and path-addressed open (slice S4)
+
+`search "<phrase>" [--match body|label|all]` is a mechanical phrase search:
+`exact_hits[]` (case-sensitive occurrences) and `suggestive[]` (case-only
+matches, disjoint from exact). Each hit carries EXACTLY
+`{doc_id, element_id, path, line}` — no bodies, no excerpt, no score (the
+ranked `locate` primitive was rejected by consensus; ordering is the fixed
+tie-break kind-rank equal<word<sub, then path ascending, then scan ordinal).
+A hit entry runs ≈90 B measured on the basis corpus (model 120–180 B). The
+envelope is `ok, corpus, search, index, audit` with `audit` ALWAYS `[]` —
+search computes no findings; run `list --audit` or `open` for the audit axis.
+Zero hits is a success (both arrays empty). An empty/whitespace phrase is the
+`SEARCH_PHRASE_INVALID` envelope (exit 1, the real corpus echo), never a
+usage error.
+
+`open --path REL` closes the known-path gap (the honest 4.5× grep/sed deficit
+on known paths): its document envelope is BYTE-IDENTICAL to `open --id` on
+the same file. Add `--id E-…` to address an element that must live in that
+file (else `PATH_ID_MISMATCH`), or `--section "<label>"` for the unique L1/L2
+element of that document whose label equals the string exactly — candidates
+are scoped to the file at REL (operator decision): one match → its
+element-envelope, zero → `SECTION_UNRESOLVED`, several → `AMBIGUOUS` with
+sorted candidates, never a best-match. A relative path that escapes the root
+rides `OUT_OF_CORPUS`; a non-document rides `PATH_UNRESOLVED`. The valid
+selector forms are `--id` alone | `--path` alone | `--path + --id` |
+`--path + --section`; any other combination is `OPEN_SELECTORS_INVALID`
+(exit 1, null corpus echo), never argparse exit 2.
+
+`resolve --id … [--with-body]`: the flag appends the resolved terminal
+element's body as the LAST key of the `element` object on ok envelopes — one
+call where `resolve`→`open` used to take two. Without the flag the output is
+byte-identical to the library form, and refusals are never transformed.
 
 ## Term-usage scan: the `terms` subcommand and term audit codes (slice S1d)
 

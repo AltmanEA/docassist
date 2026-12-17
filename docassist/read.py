@@ -1,5 +1,6 @@
 """Read operations of slice S1: ``outline``, ``list_documents``,
-``open_element`` and ``resolve`` over a governed corpus, with response envelopes.
+``open_element``, ``search_corpus``, ``open_path`` and ``resolve`` over a
+governed corpus, with response envelopes.
 
 Envelope contract (target-task.md §§1–3):
 
@@ -61,6 +62,27 @@ Slice S1d additions (decisions D-T-1=B′ … D-T-10=A, see :mod:`docassist.term
 - public :func:`terms_report` backs the ``terms`` subcommand: gates identical
   to ``list_documents``, plus the derived coverage payload ``terms`` +
   ``summary`` (a metric; its ``audit`` stays ``[]``).
+
+Slice S4 additions (new read-axis surface; defaults preserve prior behaviour):
+
+- :func:`search_corpus` answers the ``search`` subcommand: mechanical per-element
+  phrase matching with two disjoint arrays — ``exact_hits`` (case-sensitive
+  occurrences) and ``suggestive`` (case-only differences) — ordered by the fixed
+  C3 tie-break (occurrence-kind rank equal < word < sub, then path ascending,
+  then corpus scan ordinal); hits carry only ``doc_id, element_id, path, line``
+  and the envelope's ``audit`` is ALWAYS ``[]``;
+- :func:`open_path` answers ``open --path REL [--id E-… | --section LABEL]``:
+  the normalized REL must name a scanned document (else ``PATH_UNRESOLVED``;
+  escaping/absolute rides ``OUT_OF_CORPUS``), ``--id`` must then resolve to an
+  element of THAT file (else ``PATH_ID_MISMATCH``), and ``--section`` selects by
+  exact label equality over L1/L2 elements (0 -> ``SECTION_UNRESOLVED``, >1 ->
+  ``AMBIGUOUS`` sorted candidates, never a best-match); ok envelopes are
+  byte-for-byte the ``open_element`` twins for the same element;
+- five single-key ``next`` recovery entries join :data:`_RECOVERY_MAP`:
+  ``SEARCH_PHRASE_INVALID``, ``OPEN_SELECTORS_INVALID``, ``SECTION_UNRESOLVED``,
+  ``PATH_UNRESOLVED``, ``PATH_ID_MISMATCH``;
+- :func:`element_body` exposes one terminal element's body string for the CLI
+  layer's ``resolve --with-body`` injection (identity view + ``body`` last).
 
 The shared corpus scan (:func:`scan_corpus`) parses every document the same way
 for all four operations.
@@ -146,6 +168,31 @@ _RECOVERY_MAP: dict[str, dict[str, str]] = {
                 "retry (--codes: non-empty comma-separated finding codes; "
                 "--fields: 1-5 distinct names from id|label|path|version|"
                 "status|annotation|class)",
+    },
+    # Slice S4: the new read-axis surface refusals (single-key `next`, exit 1).
+    "SEARCH_PHRASE_INVALID": {
+        "next": "pass a non-empty search phrase containing at least one "
+                "non-whitespace character and retry",
+    },
+    "OPEN_SELECTORS_INVALID": {
+        "next": "choose exactly one selector form for open — --id alone, "
+                "--path alone, --path + --id, or --path + --section — and "
+                "retry; --section is legal only together with --path",
+    },
+    "SECTION_UNRESOLVED": {
+        "next": "pick an L1/L2 label that exists verbatim inside the document "
+                "at the given path (open it without --section to see its "
+                "sections) and retry",
+    },
+    "PATH_UNRESOLVED": {
+        "next": "pass a relative path naming an existing readable *.md "
+                "document under the corpus root (the file must carry an H1) "
+                "and retry",
+    },
+    "PATH_ID_MISMATCH": {
+        "next": "drop either --id or --path so only one selector remains, or "
+                "pass the identifier owned by the document at the given path "
+                "and retry",
     },
 }
 
@@ -944,6 +991,350 @@ def terms_report(root: str, corpus: str, *, class_map=(), corpus_roots=()) -> di
 
 
 # ---------------------------------------------------------------------------
+# search_corpus (S4/C3): mechanical phrase search — hits only, never bodies
+# ---------------------------------------------------------------------------
+
+#: Occurrence-kind ranks of the fixed C3 tie-break (best rank first).
+_MATCH_KIND_RANK = {"equal": 0, "word": 1, "sub": 2}
+
+
+def _occurrence_rank(phrase: str, candidate: str) -> Optional[int]:
+    """Best occurrence kind (its rank) of *phrase* inside *candidate*, or None.
+
+    Three mechanical kinds (C3), all case-sensitive here: ``equal`` — the
+    candidate IS the phrase; ``word`` — the whole-word regex
+    ``(?<!\\w)<escaped>(?!\\w)`` matches; ``sub`` — plain substring containment.
+    The BEST achievable rank wins; whitespace inside *phrase* is irrelevant to
+    the matching itself (the tests pin the raw phrase, not token equality).
+    """
+    if candidate == phrase:
+        return _MATCH_KIND_RANK["equal"]
+    if re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", candidate):
+        return _MATCH_KIND_RANK["word"]
+    if phrase in candidate:
+        return _MATCH_KIND_RANK["sub"]
+    return None
+
+
+def _match_candidates(element: Element, match: str) -> list[str]:
+    """Own-source candidate strings of one element under scope *match*.
+
+    ``body`` → the element's OWN body (joined blocks; descendants' text is a
+    different element's business); ``label`` → the label; ``all`` → both, so
+    an element is hit once with the best rank any source achieves.
+    """
+    sources: list[str] = []
+    if match in ("body", "all"):
+        sources.append("\n\n".join(element.blocks))
+    if match in ("label", "all"):
+        sources.append(element.label)
+    return sources
+
+
+def search_corpus(root: str, corpus: str, phrase: str, *,
+                  match: str = "body", class_map=(), corpus_roots=()) -> dict:
+    """Mechanical phrase search over every element of every scanned document.
+
+    Gate order identical to the sibling readers: CLASS_MAP_INVALID before any
+    scan, then OUT_OF_CORPUS, integrity, index-cache. Foreign corpus roots are
+    resolver-feed only and NEVER feed search results. Every scanned element
+    (document/L1/L2, pre-order within each path-ascending document — the same
+    enumeration as :func:`_iter_elements` over :class:`CorpusScan`) yields at
+    most one entry per array:
+
+    - ``exact_hits[]`` — elements with at least one case-sensitive occurrence
+      (any kind); their rank is the best kind achieved;
+    - ``suggestive[]`` — elements that match ONLY case-insensitively, ranked on
+      the lower-cased pair by the same equal/word/sub rules.
+
+    The arrays are disjoint (an exact hit never rides suggestive). Order inside
+    each array is the fixed C3 tie-break: kind rank (equal < word < sub), then
+    path ascending, then the corpus-wide scan ordinal. Hit entries carry
+    EXACTLY ``{doc_id, element_id, path, line}`` — no bodies, no scores; the
+    envelope's ``audit`` is ALWAYS ``[]`` (mechanical, no findings computed).
+    Phrase validation stays CLI-layer and precedes this call (fail fast).
+    """
+    # 0. Invalid class-map entry: rejected before any scan; audit stays [].
+    mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
+    if mapping is None:
+        assert isinstance(foreign_or_error, dict)
+        return _invalid_class_map_envelope(
+            root, corpus, foreign_or_error["message"]
+        )
+
+    scan = scan_corpus(root, corpus)
+    if scan.out_of_corpus_error is not None:
+        return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
+
+    # 1a. Integrity gate (S3c): after OUT_OF_CORPUS, BEFORE the cache gate.
+    integrity = _check_integrity(root, corpus, scan)
+    if integrity is not None:
+        return integrity
+
+    # 1b. Index-cache gate (S2), after the OUT_OF_CORPUS check.
+    stale = _check_freshness(root, corpus)
+    if stale is not None:
+        return stale
+
+    exact_hits: list[tuple] = []
+    suggestive: list[tuple] = []
+    ordinal = 0
+    lowered_phrase = phrase.lower()
+    for rel, result in scan.documents:
+        doc = result.document
+        assert doc is not None  # scan keeps only documents
+        for element in _iter_elements(doc):
+            ordinal += 1
+            candidates = _match_candidates(element, match)
+            rank = min((r for c in candidates
+                        if (r := _occurrence_rank(phrase, c)) is not None),
+                       default=None)
+            if rank is not None:
+                exact_hits.append((rank, rel, ordinal, element, doc))
+                continue  # exact wins over suggestive for this element
+            low_candidates = [c.lower() for c in candidates]
+            sugg_rank = min((r for c in low_candidates
+                             if (r := _occurrence_rank(lowered_phrase, c)) is not None),
+                            default=None)
+            if sugg_rank is not None:
+                suggestive.append((sugg_rank, rel, ordinal, element, doc))
+
+    def sort_key(entry: tuple) -> tuple:
+        rank, rel, ordn, _element, _doc = entry
+        return (rank, rel, ordn)
+
+    def hit_entry(entry: tuple) -> dict:
+        _rank, rel, _ordn, element, doc = entry
+        return {
+            "doc_id": doc.id,
+            "element_id": element.id,
+            "path": rel,
+            "line": element.line,
+        }
+
+    exact_hits.sort(key=sort_key)
+    suggestive.sort(key=sort_key)
+    return {
+        "ok": True,
+        "corpus": {"label": corpus, "root": root},
+        "search": {
+            "phrase": phrase,
+            "match": match,
+            "exact_hits": [hit_entry(e) for e in exact_hits],
+            "suggestive": [hit_entry(e) for e in suggestive],
+        },
+        "index": {"status": "fresh"},
+        "audit": [],
+    }
+
+
+# ---------------------------------------------------------------------------
+# open_path (S4/C2): the --path REL selector family over open_element
+# ---------------------------------------------------------------------------
+
+
+def _open_document_envelope(rel: str, owning: ParseResult, element: Element,
+                            root: str, corpus: str,
+                            mapping: dict[str, str], scan: "CorpusScan",
+                            foreign) -> dict:
+    """The byte-for-byte ``open_element`` ok envelope for ONE resolved element.
+
+    Shared tail of :func:`open_element` and :func:`open_path`: link parents,
+    run the per-document findings pipeline (own parse findings + reference /
+    duplicate-alias + term findings) and emit ``ok, corpus, doc, element,
+    index, audit`` with ``element = _element_with_body(...)``.
+    """
+    doc = owning.document
+    assert doc is not None
+    _link_parents(doc)
+
+    extra_findings = _reference_findings_with_dupes_for_doc(
+        rel, owning, corpus, mapping, scan, foreign
+    )
+    vocabulary = build_vocabulary(scan, mapping)
+    term_findings = _term_findings_for_scan(rel, owning, mapping, vocabulary)
+    return {
+        "ok": True,
+        "corpus": {"label": corpus, "root": root},
+        "doc": _doc_dict(rel, doc, mapping),
+        "element": _element_with_body(element),
+        "index": {"status": "fresh"},
+        "audit": [_audit_entry(f) for f in
+                  list(owning.findings) + extra_findings + term_findings],
+    }
+
+
+def open_path(root: str, corpus: str, rel_path: str, *,
+              element_id: Optional[str] = None, section: Optional[str] = None,
+              class_map=(), corpus_roots=()) -> dict:
+    """Open one element addressed through a REL path plus optional selectors.
+
+    Selector forms (CLI-layer validated before this call): ``--path`` alone ->
+    the document element of that file; ``--path`` + ``--id`` -> the element via
+    the SAME rules as :func:`open_element`, but its file must equal the given
+    normalized REL (else ``PATH_ID_MISMATCH``, no candidates key); ``--path`` +
+    ``--section LABEL`` -> L1/L2 elements of the document at the REL path
+    whose label equals LABEL exactly (case-sensitive string equality, document
+    excluded): one match -> that element, zero -> ``SECTION_UNRESOLVED``,
+    several -> ``AMBIGUOUS`` sorted by ``(path, line)``, never a best-match.
+    (Operator decision 2026-12-17: the candidate set is scoped to the document
+    at REL — same-label sections in OTHER files never ride the candidates.)
+
+    Path handling: ``os.path.normpath`` folds harmless middle segments
+    (``docs/../docs/host.md`` → ``docs/host.md``); an absolute REL or one still
+    leading with ``..`` escapes the root and rides ``OUT_OF_CORPUS`` (message
+    names the path); anything else that does not name an existing readable
+    ``*.md`` document WITH an H1 under the root is ``PATH_UNRESOLVED``.
+
+    Gate order identical to :func:`open_element` (class-map, OUT_OF_CORPUS,
+    integrity, INDEX_STALE) BEFORE path resolution; ok envelopes are
+    byte-for-byte the ``open_element`` twins for the same element.
+    """
+    # 0. Invalid class-map entry: rejected before any scan; audit stays [].
+    mapping, foreign_or_error = _parse_s1c_args(class_map, corpus_roots)
+    if mapping is None:
+        assert isinstance(foreign_or_error, dict)
+        return _invalid_class_map_envelope(
+            root, corpus, foreign_or_error["message"]
+        )
+    foreign = foreign_or_error
+
+    normalized = os.path.normpath(rel_path).replace(os.sep, "/")
+
+    scan = scan_corpus(root, corpus)
+    if scan.out_of_corpus_error is not None:
+        return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
+
+    # 1a. Integrity gate (S3c): after OUT_OF_CORPUS, BEFORE the cache gate.
+    integrity = _check_integrity(root, corpus, scan)
+    if integrity is not None:
+        return integrity
+
+    # 1b. Index-cache gate (S2), after the OUT_OF_CORPUS check.
+    stale = _check_freshness(root, corpus)
+    if stale is not None:
+        return stale
+
+    # Path resolution AFTER every shared gate (C2 contract).
+    if os.path.isabs(rel_path) or normalized.startswith("../") \
+            or normalized == "..":
+        return _error_envelope(
+            root, corpus, "OUT_OF_CORPUS",
+            f"Path '{rel_path}' lies outside the corpus root '{root}': it is "
+            "absolute or escapes the root via '..'; pass a relative path "
+            "inside the corpus",
+        )
+    if not normalized.endswith(".md"):
+        return _error_envelope(
+            root, corpus, "PATH_UNRESOLVED",
+            f"Path '{normalized}' does not name a governed document: only "
+            "*.md files under the corpus root can be opened by path "
+            "(directories and other files are not documents)",
+        )
+
+    owning = next((result for r, result in scan.documents if r == normalized), None)
+    if owning is None:
+        return _error_envelope(
+            root, corpus, "PATH_UNRESOLVED",
+            f"No governed document was found at path '{normalized}' under root "
+            f"'{root}': the file is missing, unreadable or carries no H1 "
+            f"(\"# \") heading, so it is not a document",
+        )
+    doc = owning.document
+    assert doc is not None  # scan keeps only parsed documents
+
+    if element_id is not None:
+        if not ID_RE.match(element_id):
+            return _invalid_id_envelope(root, corpus, element_id)
+        matches = scan.by_id.get(element_id, [])
+        if not matches:
+            return _error_envelope(
+                root,
+                corpus,
+                "ID_UNRESOLVED",
+                f"No element with identifier '{element_id}' found under root "
+                f"'{root}' (exact-id resolution only; never a best-match)",
+            )
+        if len(matches) > 1:
+            candidates = [_candidate(m) for m in matches]
+            candidates.sort(key=lambda c: (c["path"], c["line"]))
+            return _error_envelope(
+                root,
+                corpus,
+                "AMBIGUOUS",
+                f"Identifier '{element_id}' resolves to more than one element "
+                f"under root '{root}'; pick one candidate explicitly",
+                candidates=candidates,
+            )
+        element, owned_rel = matches[0]
+        if owned_rel != normalized:
+            return _error_envelope(
+                root, corpus, "PATH_ID_MISMATCH",
+                f"Identifier '{element_id}' lives in '{owned_rel}', not in the "
+                f"requested path '{normalized}': --id and --path name different "
+                "documents; drop one selector or pass the id owned by the "
+                f"document at '{normalized}'",
+            )
+        return _open_document_envelope(normalized, owning, element, root,
+                                       corpus, mapping, scan, foreign)
+
+    if section is not None:
+        # Operator decision 2026-12-17: the candidate set is narrowed to the
+        # document at REL — same-label sections in OTHER documents never join
+        # it; a label that exists only elsewhere reads SECTION_UNRESOLVED here.
+        sections: list[Element] = [
+            element
+            for element in _iter_elements(doc)
+            if element.kind in ("L1", "L2") and element.label == section
+        ]
+        if not sections:
+            return _error_envelope(
+                root, corpus, "SECTION_UNRESOLVED",
+                f"No L1/L2 section with the label '{section}' exists in the "
+                f"document at path '{normalized}' (exact label equality, "
+                "never a best-match)",
+            )
+        if len(sections) > 1:
+            candidates = [_candidate((element, normalized))
+                          for element in sections]
+            candidates.sort(key=lambda c: (c["path"], c["line"]))
+            return _error_envelope(
+                root, corpus, "AMBIGUOUS",
+                f"The label '{section}' names {len(sections)} L1/L2 sections "
+                f"inside the document at path '{normalized}'; no best-match "
+                "is picked — choose one candidate explicitly",
+                candidates=candidates,
+            )
+        element = sections[0]
+        return _open_document_envelope(normalized, owning, element, root, corpus,
+                                       mapping, scan, foreign)
+
+    # --path alone: the document element itself.
+    return _open_document_envelope(normalized, owning, doc, root, corpus,
+                                   mapping, scan, foreign)
+
+
+def element_body(root: str, corpus: str, identifier: str) -> Optional[str]:
+    """Body string of the terminal element behind *identifier*, or None.
+
+    Backs the CLI layer's ``resolve --with-body`` injection: runs the SAME
+    gates and alias walk as :func:`resolve` and returns ``"\\n\\n".join(blocks)``
+    of the terminal element ONLY when resolve would answer an ok envelope.
+    Any refusal, malformed id or unresolvable chain yields None (the CLI never
+    transforms refusals — the flag simply finds nothing to inject).
+    """
+    env = resolve(root, corpus, identifier)
+    if not env.get("ok"):
+        return None
+    current = env["identity"]["current"]
+    for entries in scan_corpus(root, corpus).by_id.values():
+        for element, _rel in entries:
+            if element.id == current:
+                return "\n\n".join(element.blocks)
+    return None
+
+
+# ---------------------------------------------------------------------------
 # open_element (S1b §2)
 # ---------------------------------------------------------------------------
 
@@ -999,24 +1390,8 @@ def open_element(root: str, corpus: str, element_id: str, *, class_map=(), corpu
 
     element, rel = matches[0]
     owning = next(result for r, result in scan.documents if r == rel)
-    doc = owning.document
-    assert doc is not None
-    _link_parents(doc)
-
-    extra_findings = _reference_findings_with_dupes_for_doc(
-        rel, owning, corpus, mapping, scan, foreign
-    )
-    vocabulary = build_vocabulary(scan, mapping)
-    term_findings = _term_findings_for_scan(rel, owning, mapping, vocabulary)
-    return {
-        "ok": True,
-        "corpus": {"label": corpus, "root": root},
-        "doc": _doc_dict(rel, doc, mapping),
-        "element": _element_with_body(element),
-        "index": {"status": "fresh"},
-        "audit": [_audit_entry(f) for f in
-                  list(owning.findings) + extra_findings + term_findings],
-    }
+    return _open_document_envelope(rel, owning, element, root, corpus,
+                                   mapping, scan, foreign)
 
 
 # ---------------------------------------------------------------------------

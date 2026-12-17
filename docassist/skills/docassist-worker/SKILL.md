@@ -174,6 +174,10 @@ with weakened arguments; surface the refusal to the operator.
 | `MALFORMED_INTENT` | intent fails schema | read the violation path in the message, fix |
 | `PROFILE_INVALID` | profile file malformed/unreadable (bad JSON, unknown key, wrong type) | fix or remove the profile; explicit flags override it |
 | `LIST_FLAGS_INVALID` | `--codes`/`--fields` misuse (empty list, >5 or unknown field names) | fix the offending flag (domains: non-empty codes; 1–5 names from id\|label\|path\|version\|status\|annotation\|class) |
+| `OPEN_SELECTORS_INVALID` | bad `open` selector combination | use one valid form: `--id` alone \| `--path` alone \| `--path + --id` \| `--path + --section LABEL` |
+| `PATH_UNRESOLVED` / `PATH_ID_MISMATCH` | `--path` names no document, or `--id` lives in another file | check paths via `list --fields id,path`; pass the id owned by that document |
+| `SECTION_UNRESOLVED` | no L1/L2 label in the `--path` document equals the string exactly | list labels with `outline`; the match is exact and file-local (candidates never cross files) |
+| `SEARCH_PHRASE_INVALID` | empty/whitespace-only search phrase | pass a phrase with at least one non-whitespace character |
 | `MOVE_COLLISION` | move target already exists | escalate |
 | `UNCOMMITTED_DRIFT` | advisory: target files dirty in git | never blocks; inform the operator |
 
@@ -183,13 +187,23 @@ Exit codes: `0` ok, `1` refused envelope, `2` argparse usage error.
 
 `outline`, `open`, `resolve`, `terms` carry an `audit` array of
 advisory findings (dangling reference, cross-corpus reference, term without
-an entry, deprecated term, malformed marker). `list` does NOT: a bare `list`
+an entry, deprecated term, malformed marker). `open --path`/`--section`
+envelopes carry the SAME audit as their `open --id` twins; `resolve
+--with-body` leaves it byte-identical. `search` and a bare `list` do NOT:
+`search` answers `audit: []` by contract (it computes no findings — run
+`list --audit` for the audit axis), and a bare `list`
 omits the `audit` key entirely — pass `--audit` when the audit axis is
 needed, `--codes CODE,…` for a targeted filtered audit, `--audit-summary`
 for a cheap `code:count` triage, or `--fields id,path,…` (≤5 names) for a
 compact cold-start catalogue. They never block. Report
 advisory findings to the operator at the approval moment — ignored advisory
 findings let defects accumulate silently (an accepted concept risk).
+
+Route reads by what you already know (the consensus R2 route, replacing
+off-contract grep): a known file path → `open --path` (byte-twin of `open
+--id`, one call); a known phrase → `search`; a cold start → `list --fields`
+plus `search`. Off-contract `grep`/`cat` loses the element_id you need for
+`prepare` and the ID-stability that survives split/merge.
 
 ## Scope class map
 
