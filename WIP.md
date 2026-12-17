@@ -99,6 +99,16 @@ Plan:
 4. [x] P4: run 3 series + independent executor (wheel venv, RUNBOOK only); edit arm on fresh DA-3 copies — done 2026-12-16: `runs/series-1..3` 26×26 rows byte-identical across series, invalid_run=false all; T2 independent (`venv-p4-t2`, wheel-only, `runs/t2-independent` + `runs/t2-journal.md`): 25Y/1N (S07-A design gap), arm-A Δ0, arm-B Δ exactly k×6 B P3-C1 root-length, byte-identical after `<root>` normalization, zero anomalies
 5. [ ] P5: `REPORT4.md` numbers-only; formal §12 verdict as a separate session afterwards — **draft done 2026-12-16** (`REPORT4.md`: table 13×2, stability T2/T3, envelope decomposition `runs/decomposition.json` (list 49 223 B, audit 85.9%), marked model estimates, safety axis per E1, defects D1–D6; no pass/fail/thresholds). Ожидает изучения оператором; §12 вердикт — отдельная сессия
 
+## Task: Transfer metadata principles D-M-1…5 into documentation
+
+Operator approved 2026-12-17: consensus `sessions/sess-meta-principles/consensus-doc.md` resolved (5 roles, 1 delta round; D-M-1…D-M-5 approved by operator `approve` act). Principles: self-contained per-element metadata block (D2-A precedent extended); rank is derived, never a stored field (stored rank = promotion-attack vector, rejected); model uses rank as reading orientation only — conflict resolution stays owned by `documentation-rules` §2.7, linked not copied (§7.7); degraded-mode (unresolvable rank → lowest + advisory); benefit claims carry «модель, не измерение» until D2-A-standard measurement on real agent routes.
+
+Plan:
+1. [x] Carrier chosen by operator: new section in `docs/spec/project-concept/index.md` — done 2026-12-17: §4.9 «Element metadata and rank» added via Documentation Worker, operator `approve: addition of the Element metadata and rank principles to project-concept`; minor bump 0.5.0→0.6.0 via `bump_version.py` (changelog + manifest regenerated); prior §4.9 renumbered to §4.10 (no inbound numbered refs)
+2. [ ] Draft the rank-derivation table (one line per observable: type × scope-class × location × status × provenance → rank tier; tiers per D-M-2: corpus normative principles > architectural decisions > council consensi > in-corpus history; outside-taxonomy observable class for session/out-of-corpus artifacts) — short/table form per HCD constraint, into the carrier via a separate Worker changeset (kept out of the approved 4.9 section: table is implementation-adjacent, §15 deferred list)
+3. [ ] Record open questions in the carrier's provenance or follow-up notes: post-cutover source of «corpus normative principles» (Rel Q1); rank on operator approval surface (deferred to pilot); reference-route class for the D2-A-standard benefit measurement
+4. [ ] Decide the two §5 project-backlog candidates (Performance: rank-benefit measurement; Operations: incremental corpus build-out, no bulk window) — promote/dismiss by operator
+
 ## Archived
 
 - 2026-12-16: Консилиум API Documenter под реальные сценарии (`sess-docassist-api`, 4 роли, resolved + CLOSED оператором: BLG-1/BLG-2 DISMISS; имя `search`; profile-файл допущен; similar_ids нет; basis-корпус — живой `../council/` master, принцип «под реальную работу агента, не под полигон»; реализация ОТЛОЖЕНА до явной команды — `sessions/sess-docassist-api/consensus-doc.md` §11)

@@ -1,7 +1,7 @@
 # Project Concept: Documentation Assistant
 
 id: project-concept
-Version: 0.5.0
+Version: 0.6.0
 Status: active
 Abstraction: conceptual
 changelog-path: CHANGELOGS/project-concept.changes.md
@@ -90,7 +90,15 @@ Principles, architectural decisions, and implementation decisions form an axis o
 
 The axis is never stored as a document field and is never chosen by an agent. It is expressed by a document's sections and annotations. A derived reading order may narrow the annotation tree when it demonstrably reduces the read; otherwise the axis is decorative and is not introduced. A document that spans levels is normal: each level is a level-1 section.
 
-### 4.9 Actors and write authority
+### 4.9 Element metadata and rank
+
+Every unit of information in the governed corpus carries its own self-contained metadata block under its own heading. Content under a level-2 heading gets its own block; an element never inherits or merges metadata from the document frontmatter or from its parent heading. The block is minimal by norm: an identifier, one annotation sentence, and aliases when needed. Fields stating importance, priority, or rank MUST NOT appear in the block. A missing block is a structural advisory finding; the corpus is completed incrementally through the ordinary approval cycle, not in a bulk-migration window. The block travels with the element across split, merge, and move; derived ancestor chains and location-derived fields are recomputed. (Consensus `sess-meta-principles`, 2026-12-17; carrier precedent: the inline metadata line of decision D2-A, `sess-impl-design-2`.)
+
+Significance rank is a derived value, never a stored field: it exists in no metadata line, no frontmatter, and no manifest entry. The rank of an element is a deterministic function of observable carrier properties — type, scope class, location, status, and artifact provenance. Authors never assign rank. The taxonomy is a provenance chain: corpus normative principles over architectural decisions over Council consensi over in-corpus history; archived material is history only (§9). Session remarks and artifacts outside the governed corpus carry no rank at all — an observable class with no authority. A revoked decision loses authority immediately through its formal status (rank-follows-revocation), without waiting for index synchronization.
+
+The model uses rank as a reading orientation (where to start, what to read in full), never as a conflict-resolution ground. Conflicts between documents are resolved by the Content Authority and Precedence rule (the section of that name in `documentation-rules`), which remains the sole owner of precedence order; this section links to it and restates none of its body. When the derived rank is underivable for an element, the element takes the lowest rank and an advisory finding; the degraded rule never demotes live governed documents. A model MUST show the rank it applied; a silent choice between sources is prohibited, and unresolved uncertainty escalates. Claims of rank benefit (early exit, cheaper conflict resolution) are stated as a model, not a measurement, until measured on real agent routes under the D2-A evidence standard.
+
+### 4.10 Actors and write authority
 
 Three actors act without substitution. The agent forms the intent of a change. The operator approves the meaning. The assistant applies the change mechanically and preserves integrity. A Council session produces a decision; its document worker formulates the content and the intent of the change; neither writes the governed corpus.
 
