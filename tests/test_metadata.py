@@ -108,7 +108,7 @@ class TestParseResultShape(unittest.TestCase):
 
 class TestValidMetadataLine(unittest.TestCase):
     DOC_TEXT = f"""# Spec Index
-<!-- @id: {VALID_DOC_ID} | @annotation: Entry point of the spec | @version: 1.2.0 | @status: draft -->
+<!-- @id: {VALID_DOC_ID} | @annotation: Entry point of the spec | @version: 1 | @status: draft -->
 
 ## Scope
 <!-- @id: {VALID_ELEMENT_ID} | @annotation: Scope and boundaries, not a retelling -->
@@ -123,7 +123,7 @@ Intro paragraph one.
         self.assertIsNotNone(doc)
         self.assertEqual(doc.id, VALID_DOC_ID)
         self.assertEqual(doc.kind, "document")
-        self.assertEqual(doc.version, "1.2.0")
+        self.assertEqual(doc.version, "1")
         self.assertEqual(doc.status, "draft")
         self.assertEqual(findings_with_code(result, "PARSE_ERROR"), [])
 

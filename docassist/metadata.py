@@ -23,6 +23,11 @@ from typing import Optional
 # prefix and excluded letters are invalid; identifiers are opaque.
 ID_RE = re.compile(r"^[DE]-[0-9A-HJKMNP-TV-Z]{10}$")
 
+# Document-only @version counter (D-S3-4/A): valid iff a non-empty sequence
+# of decimal digits ('^[0-9]+$'). Semver strings, empty values and negatives
+# are malformed metadata; absent stays valid (the write path counts it "0").
+VERSION_RE = re.compile(r"^[0-9]+$")
+
 COMMENT_OPEN = "<!--"
 COMMENT_CLOSE = "-->"
 
@@ -153,6 +158,18 @@ def parse_metadata_line(
                 if not is_valid_id(entry):
                     fields.error = f"@replaces contains an invalid ID: {entry!r}"
                     return fields, fields.error
+        elif name == "version":
+            # D-S3-4/A: the document counter is a non-negative decimal
+            # integer; semver strings ('2.2.0'), empty and negative values
+            # are malformed (DA-1: this check keeps write.py's int() bump
+            # from ever seeing a non-integer). Absent @version never
+            # reaches here — it stays valid as None.
+            if not VERSION_RE.match(value):
+                fields.error = (
+                    f"@version is not a valid counter ({value!r}): expected a "
+                    "non-empty sequence of decimal digits"
+                )
+                return fields, fields.error
 
     fields.id = kv_pairs.get("id")
     fields.annotation = kv_pairs.get("annotation")

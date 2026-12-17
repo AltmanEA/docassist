@@ -49,7 +49,7 @@ class OpenFixture(unittest.TestCase):
 
 # Comprehensive test documents with ALL verified Crockford Base32 IDs
 COMPLEX_DOC = """# Complex Document
-<!-- @id: D-QC2KJQD7RP | @annotation: Main entry | @version: 1.0.0 -->
+<!-- @id: D-QC2KJQD7RP | @annotation: Main entry | @version: 1 -->
 
 Document introduction block here.
 This spans two lines.
@@ -226,7 +226,7 @@ class TestOpenSuccessCases(OpenFixture):
         self.make_file(
             "missing.md",
             """# Missing Some Metadata
-<!-- @annotation: Entry point missing id | @version: 0.1.0 -->
+<!-- @annotation: Entry point missing id | @version: 1 -->
 
 Intro.
 

@@ -53,19 +53,19 @@ class ListFixture(unittest.TestCase):
 
 # Sample documents for testing (all IDs verified valid against Crockford Base32 regex)
 DOC_SIMPLE = """# Simple Document
-<!-- @id: D-QN9J6Y7C9B | @annotation: Entry point | @version: 1.0.0 -->
+<!-- @id: D-QN9J6Y7C9B | @annotation: Entry point | @version: 1 -->
 
 Intro paragraph.
 """
 
 DOC_NO_ID = """# No ID Document
-<!-- @annotation: Missing identifier | @version: 0.5.0 -->
+<!-- @annotation: Missing identifier | @version: 1 -->
 
 Body text here.
 """
 
 DOC_MULTI_SECTION = """# Multi Section
-<!-- @id: D-8VD4Y1RAXJ | @annotation: Complex structure | @version: 2.0.0 -->
+<!-- @id: D-8VD4Y1RAXJ | @annotation: Complex structure | @version: 2 -->
 
 Document intro block.
 
@@ -103,7 +103,7 @@ class TestListSuccessCases(ListFixture):
         self.assertEqual(doc["id"], "D-QN9J6Y7C9B")
         self.assertEqual(doc["label"], "Simple Document")
         self.assertEqual(doc["path"], "docs/index.md")
-        self.assertEqual(doc["version"], "1.0.0")
+        self.assertEqual(doc["version"], "1")
         self.assertIsNone(doc["status"])
         self.assertEqual(doc["annotation"], "Entry point")
 

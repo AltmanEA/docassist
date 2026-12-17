@@ -42,7 +42,7 @@ VALID_CLASSES = {"governed", "glossary", "decision-record", "exempt", "free-form
 #   CHANGELOGS/notes.md     D-WX75VYT3RS
 #   sessions/sess-1.md      D-K7M3XWQ9RB
 MAIN_DOC = """# Spec Index
-<!-- @id: D-QN9J6Y7C9B | @annotation: Entry point | @version: 1.2.0 -->
+<!-- @id: D-QN9J6Y7C9B | @annotation: Entry point | @version: 1 -->
 
 Intro block.
 

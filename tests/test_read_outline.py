@@ -34,7 +34,7 @@ def write(path: str, text: str) -> None:
 
 
 GOOD_DOC = """# Spec Index
-<!-- @id: D-QN9J6Y7C9B | @annotation: Entry point of the spec | @version: 1.2.0 -->
+<!-- @id: D-QN9J6Y7C9B | @annotation: Entry point of the spec | @version: 1 -->
 
 ## Scope
 <!-- @id: E-7K3QF9M2XA | @annotation: Scope and boundaries, not a retelling -->
@@ -80,7 +80,7 @@ class TestOutlineHappyPath(OutlineFixture):
         # doc block
         doc = env["doc"]
         self.assertEqual(doc["id"], VALID_DOC_ID)
-        self.assertEqual(doc["version"], "1.2.0")
+        self.assertEqual(doc["version"], "1")
         self.assertEqual(doc["annotation"], "Entry point of the spec")
         self.assertEqual(doc["label"], "Spec Index")
         self.assertEqual(doc["path"], "docs/spec/x/index.md")

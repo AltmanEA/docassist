@@ -21,7 +21,7 @@ import unittest
 WORKTREE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 GOOD_DOC = """# CLI Spec
-<!-- @id: D-QN9J6Y7C9B | @annotation: Entry — ünïcode check | @version: 0.1.0 -->
+<!-- @id: D-QN9J6Y7C9B | @annotation: Entry — ünïcode check | @version: 1 -->
 
 ## Scope
 <!-- @id: E-7K3QF9M2XA | @annotation: Scope and boundaries -->

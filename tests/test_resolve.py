@@ -53,7 +53,7 @@ Normal content here.
 """
 
 ALIAS_CHAIN_SIMPLE = """# Simple Alias Chain
-<!-- @id: D-G8S1TDBCD9 | @annotation: Has replaced old ids | @version: 1.0.0 -->
+<!-- @id: D-G8S1TDBCD9 | @annotation: Has replaced old ids | @version: 1 -->
 
 ## First Section
 <!-- @id: E-VS2SZVS47K | @annotation: Scope area | @replaces: E-BYHY4A6ZYK -->
