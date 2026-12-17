@@ -20,11 +20,15 @@ Usage:
                                  --from D-... (repeatable) [--changelog P]
 
 where ``[flags]`` are the repeated slice-S1c options ``--class-map
-PREFIX=CLASS`` and ``--corpus-root LABEL=PATH`` on every subcommand. With no
-``--class-map`` flag at all the repository defaults ``CHANGELOGS=exempt`` and
-``sessions=decision-record`` apply; once any ``--class-map`` is passed the
-defaults are NOT merged in. A malformed map entry is an envelope error
-(``CLASS_MAP_INVALID``, exit 1), never a usage error.
+PREFIX=CLASS`` and ``--corpus-root LABEL=PATH`` on every subcommand. Explicit
+``--class-map`` entries are MERGED with the repository defaults
+``CHANGELOGS=exempt`` and ``sessions=decision-record``; an explicit entry wins
+over a default sharing its prefix, zero flags behave exactly as the bare
+defaults. A malformed map entry is an envelope error (``CLASS_MAP_INVALID``,
+exit 1), never a usage error.
+
+A global ``--pretty`` flag (accepted by every subcommand, like ``--version``)
+switches stdout to pretty serialization; see the delivery contract below.
 
 Slice S2 subcommands (no class-map/corpus-root flags — neither depends on
 classes): ``reindex`` rebuilds the index cache under ``<root>/.docassist/``
@@ -52,10 +56,12 @@ changelog (see :mod:`docassist.move`). ``changed_paths`` in its envelope is
 an OBJECT keyed by corpus label with rel paths relative to their own roots —
 the caller's commit manifest (D-S4-3/A); docassist itself never commits.
 
-Prints the response envelope as JSON (indent=2, ensure_ascii=False) to
-stdout. Exit codes: 0 when the envelope ok is true, 1 when it is false,
-2 on argparse usage errors. Stderr stays empty on success. Read-only apart
-from the explicit ``reindex`` write.
+Prints the response envelope to stdout as COMPACT JSON (slice S1 §2.4 AC1:
+``separators=(",", ":")``, ``ensure_ascii=False``, exactly one trailing
+newline); the global ``--pretty`` flag switches to ``indent=2`` with
+``ensure_ascii=False``. Exit codes: 0 when the envelope ok is true, 1 when it
+is false, 2 on argparse usage errors. Stderr stays empty on success. Read-only
+apart from the explicit ``reindex`` write.
 """
 
 from __future__ import annotations
@@ -74,6 +80,37 @@ from .read import (list_documents, open_element, outline, reindex, resolve,
 DEFAULT_CLASS_MAP = ("CHANGELOGS=exempt", "sessions=decision-record")
 
 
+def _merge_class_map(explicit) -> tuple[str, ...]:
+    """CLI-layer class-map merge (slice S1 §2.4 AC3).
+
+    Explicit entries win on their own prefix; a default survives unless an
+    explicit entry declares the SAME prefix (text before the first ``=`` —
+    so a malformed explicit entry suppresses the defaults too and reaches the
+    downstream parser untouched, yielding the CLASS_MAP_INVALID envelope).
+    Library functions keep raw semantics: merging happens ONLY here.
+    """
+    explicit = list(explicit)
+    prefixes = {e.partition("=")[0] for e in explicit}
+    return tuple(explicit) + tuple(
+        d for d in DEFAULT_CLASS_MAP if d.partition("=")[0] not in prefixes
+    )
+
+
+def _add_pretty_flag(sub_parser: argparse.ArgumentParser) -> None:
+    """Attach the global ``--pretty`` stdout switch to one subcommand parser.
+
+    Also registered on the main parser; with ``default=argparse.SUPPRESS`` on
+    both sides, whichever side sees the flag sets ``args.pretty`` and the other
+    leaves it unset — :func:`main` falls back to False via getattr.
+    """
+    sub_parser.add_argument(
+        "--pretty",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print the envelope as pretty JSON (indent=2) instead of compact.",
+    )
+
+
 def _add_s1c_flags(sub_parser: argparse.ArgumentParser) -> None:
     """Attach the two repeated S1c launch flags to one subcommand parser."""
     sub_parser.add_argument(
@@ -83,9 +120,10 @@ def _add_s1c_flags(sub_parser: argparse.ArgumentParser) -> None:
         metavar="PREFIX=CLASS",
         help=(
             "Scope-class mapping entry (repeatable); CLASS in "
-            "governed|glossary|decision-record|exempt|free-form. When omitted "
-            "entirely the defaults CHANGELOGS=exempt and "
-            "sessions=decision-record apply."
+            "governed|glossary|decision-record|exempt|free-form. Entries are "
+            "merged with the repository defaults CHANGELOGS=exempt and "
+            "sessions=decision-record; an explicit entry wins over a default "
+            "sharing its prefix."
         ),
     )
     sub_parser.add_argument(
@@ -112,9 +150,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="version",
         version=f"%(prog)s {__version__}",
     )
+    _add_pretty_flag(parser)  # before the subcommand (global --pretty DOCASSIST ...)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    outline_p = sub.add_parser(
+    def add_sub(name: str, **kwargs) -> argparse.ArgumentParser:
+        """Every subcommand parser also accepts ``--pretty`` after it."""
+        p = sub.add_parser(name, **kwargs)
+        _add_pretty_flag(p)
+        return p
+
+    outline_p = add_sub(
         "outline", help="Annotation-tree outline of one document by its ID."
     )
     outline_p.add_argument("--root", required=True, help="Corpus root directory.")
@@ -122,14 +167,14 @@ def build_parser() -> argparse.ArgumentParser:
     outline_p.add_argument("--doc", required=True, help="Document identifier (D-...).")
     _add_s1c_flags(outline_p)
 
-    list_p = sub.add_parser(
+    list_p = add_sub(
         "list", help="List every governed document under the corpus root."
     )
     list_p.add_argument("--root", required=True, help="Corpus root directory.")
     list_p.add_argument("--corpus", required=True, help="Corpus label.")
     _add_s1c_flags(list_p)
 
-    terms_p = sub.add_parser(
+    terms_p = add_sub(
         "terms",
         help=(
             "Derived term-coverage report: glossary vocabulary with backlinks "
@@ -140,7 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
     terms_p.add_argument("--corpus", required=True, help="Corpus label.")
     _add_s1c_flags(terms_p)
 
-    open_p = sub.add_parser(
+    open_p = add_sub(
         "open", help="Open one element (document/L1/L2) by its ID."
     )
     open_p.add_argument("--root", required=True, help="Corpus root directory.")
@@ -148,7 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
     open_p.add_argument("--id", required=True, help="Element identifier (D-/E-...).")
     _add_s1c_flags(open_p)
 
-    resolve_p = sub.add_parser(
+    resolve_p = add_sub(
         "resolve", help="Resolve an identifier through @replaces alias chains."
     )
     resolve_p.add_argument("--root", required=True, help="Corpus root directory.")
@@ -156,13 +201,13 @@ def build_parser() -> argparse.ArgumentParser:
     resolve_p.add_argument("--id", required=True, help="Identifier to resolve.")
     _add_s1c_flags(resolve_p)
 
-    reindex_p = sub.add_parser(
+    reindex_p = add_sub(
         "reindex", help="Rebuild the index cache of the corpus root."
     )
     reindex_p.add_argument("--root", required=True, help="Corpus root directory.")
     reindex_p.add_argument("--corpus", required=True, help="Corpus label.")
 
-    mint_p = sub.add_parser(
+    mint_p = add_sub(
         "mint", help="Mint fresh identifiers without writing any corpus file."
     )
     mint_p.add_argument("--root", required=True, help="Corpus root directory.")
@@ -176,7 +221,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Number of identifiers to mint (default 1; must be >= 1).",
     )
 
-    prepare_p = sub.add_parser(
+    prepare_p = add_sub(
         "prepare",
         help="Validate an element-intent and return the change report (read-only).",
     )
@@ -195,7 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_s1c_flags(prepare_p)
 
-    apply_p = sub.add_parser(
+    apply_p = add_sub(
         "apply",
         help="Apply a verified element-intent: one atomic write + changelog record.",
     )
@@ -222,7 +267,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_s1c_flags(apply_p)
 
-    move_p = sub.add_parser(
+    move_p = add_sub(
         "move",
         help="Move one document between two corpora (ID and bytes preserved).",
     )
@@ -256,7 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    split_p = sub.add_parser(
+    split_p = add_sub(
         "split",
         help="Split one document into N>=2 new files under the same root.",
     )
@@ -278,7 +323,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    merge_p = sub.add_parser(
+    merge_p = add_sub(
         "merge",
         help="Merge N>=2 absorbed documents INTO one surviving document.",
     )
@@ -470,8 +515,10 @@ def _dispatch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict
     if args.command == "merge":
         return _merge_envelope(args)
 
-    # Defaults only when zero --class-map flags were passed; never merged.
-    class_map = args.class_map if args.class_map else DEFAULT_CLASS_MAP
+    # CLI-layer merge (S1 §2.4 AC3): explicit entries win on their prefix,
+    # defaults survive the others; malformed explicit entries ride along into
+    # the downstream parser and yield the CLASS_MAP_INVALID envelope.
+    class_map = _merge_class_map(args.class_map or ())
     corpus_roots = args.corpus_root or ()
     if args.command == "outline":
         return outline(
@@ -503,7 +550,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     env = _dispatch(args, parser)
-    sys.stdout.write(json.dumps(env, indent=2, ensure_ascii=False))
+    # Slice S1 §2.4 AC1: compact JSON by default; --pretty restores indent=2.
+    if getattr(args, "pretty", False):
+        sys.stdout.write(json.dumps(env, indent=2, ensure_ascii=False))
+    else:
+        sys.stdout.write(json.dumps(env, separators=(",", ":"), ensure_ascii=False))
     sys.stdout.write("\n")
     return 0 if env["ok"] else 1
 

@@ -6,8 +6,11 @@ Envelope contract (target-task.md §§1–3):
 - every envelope — success or error — carries ``corpus`` (``label`` always,
   ``root`` echoed exactly as given), ``index`` (``{"status": "fresh"}`` in this
   increment) and ``audit`` (list; empty on errors);
-- failure envelopes additionally carry ``error`` = ``{"code", "message"}`` and
-  ``candidates`` only where the contract requires it;
+- failure envelopes additionally carry ``error`` = ``{"code", "message",
+  "recovery", "hint"?}`` and ``candidates`` only where the contract requires
+  it; ``recovery`` is exactly one key (``heal``/``next``, fixed mapping — see
+  :data:`_RECOVERY_MAP`), the sibling ``hint`` exists on ``ID_UNRESOLVED``
+  only (slice S1 §2.4 AC2);
 - audit entries always carry ``code``, ``severity``, ``message``,
   ``element_id`` (null when not applicable) and ``line`` (null when unknown);
 - resolution is exact-ID only: never a best-match, never a similarity fallback;
@@ -78,12 +81,85 @@ from .terms import build_vocabulary, collect_term_stats, find_term_findings
 from .tree import Element, Finding, ParseResult, parse_document
 
 
+# ---------------------------------------------------------------------------
+# Slice S1 §2.4 (AC2): fixed recovery mapping for refusal envelopes
+# ---------------------------------------------------------------------------
+
+#: Fixed recovery text per refusal code (target-task.md slice S1). Every
+#: ``error.recovery`` object carries EXACTLY ONE key: ``heal`` (the heal action;
+#: ``INDEX_STALE`` only) or ``next`` (a next action). Interpolated placeholders
+#: are written out literally — operators substitute root/corpus at run time.
+_RECOVERY_MAP: dict[str, dict[str, str]] = {
+    "INDEX_STALE": {
+        "heal": "run 'docassist reindex --root <root> --corpus <corpus>' "
+                "to rebuild the index cache",
+    },
+    "INCONSISTENT": {
+        "next": "re-apply the same intent+digest — the apply heal arm "
+                "completes the missing changelog record",
+    },
+    "OUT_OF_CORPUS": {"next": "point --root at an existing corpus root directory"},
+    "CLASS_MAP_INVALID": {
+        "next": "pass well-formed --class-map PREFIX=CLASS entries (CLASS in "
+                "governed|glossary|decision-record|exempt|free-form) and retry",
+    },
+    # Mechanical error-path hint (operator decision §11.3); mirrored by a
+    # sibling ``error.hint`` on ID_UNRESOLVED envelopes. NO similar_ids anywhere.
+    "ID_UNRESOLVED": {"next": "try 'resolve --id'"},
+    "AMBIGUOUS": {
+        "next": "pick one path from error.candidates[] and retry with that exact id",
+    },
+    "MALFORMED_INTENT": {
+        "next": "deliver the element-intent as a readable JSON object file and retry",
+    },
+    "MALFORMED_PLAN": {
+        "next": "deliver a well-formed split-plan JSON object file and retry",
+    },
+    "STALE_PRECONDITION": {
+        "next": "re-run 'docassist prepare', re-confirm with the operator, "
+                "then apply with the new digest",
+    },
+    "INTENT_MISMATCH": {
+        "next": "re-run 'docassist prepare' to obtain a fresh intent_digest "
+                "for the delivered intent",
+    },
+    "ALREADY_APPLIED": {
+        "next": "no action — the change already landed; verify via the "
+                "changelog record",
+    },
+    "CORPUS_MISMATCH": {
+        "next": "pass a destination root and label distinct from the source "
+                "(--to-root/--to-corpus)",
+    },
+    "MOVE_COLLISION": {
+        "next": "re-run the identical move to converge, or choose --to-path "
+                "no different document occupies",
+    },
+}
+
+#: Fallback recovery for any refusal code outside :data:`_RECOVERY_MAP`.
+_RECOVERY_FALLBACK = {
+    "next": "correct the defect named in the message and retry — refusals write nothing",
+}
+
+
 def _error_envelope(root: str, corpus: str, code: str, message: str,
                     candidates: Optional[list[Any]] = None) -> dict:
-    """Standard failure envelope; *candidates* present only when given."""
+    """Standard failure envelope; *candidates* present only when given.
+
+    Slice S1 §2.4 AC2: the ``error`` object additionally carries ``recovery``
+    — exactly one key (``heal`` or ``next``) drawn from
+    :data:`_RECOVERY_MAP`, falling back to :data:`_RECOVERY_FALLBACK` — plus,
+    on ``ID_UNRESOLVED`` only, the mechanical sibling ``hint``. All other keys
+    (``ok``, ``code``, ``message``, ``candidates``, ``corpus``, ``index``,
+    ``audit``) keep their S1 shapes unchanged.
+    """
     error: dict[str, Any] = {"code": code, "message": message}
     if candidates is not None:
         error["candidates"] = candidates
+    error["recovery"] = dict(_RECOVERY_MAP.get(code, _RECOVERY_FALLBACK))
+    if code == "ID_UNRESOLVED":
+        error["hint"] = _RECOVERY_MAP[code]["next"]
     return {
         "ok": False,
         "error": error,
@@ -668,6 +744,11 @@ def outline(root: str, corpus: str, doc_id: str, *, class_map=(), corpus_roots=(
         )
 
     scan = scan_corpus(root, corpus)
+
+    # 1a0. OUT_OF_CORPUS gate (S2 priority): a bad root outranks every id-level
+    # answer — mirrors the sibling readers' check after their scans.
+    if scan.out_of_corpus_error is not None:
+        return _error_envelope(root, corpus, "OUT_OF_CORPUS", scan.out_of_corpus_error)
 
     # 1a. Integrity gate (S3c): broken history outranks a stale cache; placed
     # after the OUT_OF_CORPUS scan and BEFORE the INDEX_STALE cache gate.

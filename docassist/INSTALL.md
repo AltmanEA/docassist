@@ -83,8 +83,10 @@ classify documents by longest-prefix match on the corpus-relative path:
 docassist list --root docs --corpus main --class-map CHANGELOGS=exempt --class-map archive=exempt
 ```
 
-Entries are `PATTERN=class`; repeated flags replace (never merge) the
-default map `CHANGELOGS=exempt`, `sessions=decision-record`. Classes that
+Entries are `PATTERN=class`; repeated flags MERGE with the default map
+`CHANGELOGS=exempt`, `sessions=decision-record` — an explicit entry wins over
+a default sharing its prefix, zero flags behave exactly as the bare defaults.
+Classes that
 matter: `glossary` (term vocabulary for `terms`), `exempt` (skipped by
 governed-document checks). Use `--corpus-root LABEL=PATH` (repeatable) to
 resolve cross-corpus references against foreign corpora.
@@ -102,7 +104,12 @@ resolve cross-corpus references against foreign corpora.
 
 All output is a JSON envelope on stdout: `"ok"` plus payload or
 `code`/`message`; exit codes: 0 ok, 1 refused envelope, 2 argparse usage
-error.
+error. Default serialization is compact one-line JSON; the global `--pretty`
+flag (accepted before or after the subcommand) switches to `indent=2`. Every
+refusal envelope carries `error.recovery` — exactly one key, `heal` (run the
+named healing command, e.g. `reindex` for `INDEX_STALE`) or `next` (the
+corrective step) — and `ID_UNRESOLVED` additionally carries the mechanical
+`error.hint: "try 'resolve --id'"`.
 
 ## Transport (caller-side commits)
 

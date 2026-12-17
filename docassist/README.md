@@ -12,6 +12,31 @@ line numbers. This README is the prose contract for how the surrounding
 actors drive those operations; it is documentation only, with no code gate
 enforcing it (operator decision D-S4-3=A).
 
+## Delivery format
+
+Every command answers one JSON envelope on stdout. Default serialization is
+COMPACT: one line, `separators=(",", ":")`, `ensure_ascii=False`, exactly one
+trailing newline — the machine-readable default for agents. The global
+`--pretty` flag (accepted before or after the subcommand, like `--version`)
+switches to `indent=2` for human reading; the parsed content is identical
+either way. Exit codes: `0` ok, `1` refused envelope, `2` argparse usage
+error.
+
+Every refusal envelope carries `error.recovery` — an object with EXACTLY one
+key: `heal` (run the named healing command and retry, e.g. `reindex` for
+`INDEX_STALE`) or `next` (perform the named corrective step; refusals write
+nothing, so a retry is always safe). The mapping is fixed per refusal code in
+the tool. `ID_UNRESOLVED` additionally carries the mechanical sibling
+`error.hint: "try 'resolve --id'"` — a fixed string, never a similarity
+suggestion; resolution stays exact-id only.
+
+Explicit `--class-map PREFIX=CLASS` entries MERGE with the repository
+defaults (`CHANGELOGS=exempt`, `sessions=decision-record`): an explicit entry
+wins over a default sharing its prefix, zero flags behave exactly as the bare
+defaults, and a malformed entry still answers the `CLASS_MAP_INVALID`
+envelope (exit 1), never a usage error. The merge lives in the CLI layer
+only; the library API keeps raw map semantics.
+
 ## Actors
 
 | Actor | Role in the write flow |

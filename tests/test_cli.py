@@ -3,7 +3,8 @@
 Contract (target-task.md §CLI):
 
 - usage: ``python3 -m docassist outline --root DIR --corpus LABEL --doc ID``;
-- prints the envelope as JSON (indent=2, ensure_ascii=False) to stdout;
+- prints the envelope as compact JSON by default (separators + ensure_ascii=False,
+  one trailing newline); ``--pretty`` switches to indent=2 (slice S1 §2.4 AC1);
 - exit code 0 when ok is true, 1 when ok is false, 2 on argparse usage errors;
 - all three flags required.
 
@@ -94,17 +95,26 @@ class TestCliExitCodes(CliBase):
 
 class TestCliOutputFormat(CliBase):
     def test_json_uses_indent_and_keeps_unicode(self):
+        # S1 §2.4 AC1: default stdout is COMPACT JSON (no pretty indentation)
+        # with ensure_ascii=False preserved; --pretty restores the indent=2 form.
         proc = run_cli(*self.base_args())
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        # indent=2 -> second line begins with two spaces of indentation
-        lines = proc.stdout.splitlines()
-        self.assertGreater(len(lines), 1)
-        self.assertTrue(lines[1].startswith("  "))
+        self.assertNotIn("\n", proc.stdout.rstrip("\n"))  # single compact line
+        self.assertTrue(proc.stdout.endswith("\n"))
+        self.assertFalse(proc.stdout.endswith("\n\n"))    # exactly one newline
         # ensure_ascii=False -> raw non-ASCII preserved in output bytes
         self.assertIn("ünïcode", proc.stdout)
-        # round-trip identical semantics
-        env = json.loads(proc.stdout)
-        self.assertEqual(env["doc"]["annotation"], "Entry — ünïcode check")
+        env_default = json.loads(proc.stdout)
+
+        pretty = run_cli(*self.base_args(), "--pretty")
+        self.assertEqual(pretty.returncode, 0, msg=pretty.stderr)
+        # indent=2 -> second line begins with two spaces of indentation
+        lines = pretty.stdout.splitlines()
+        self.assertGreater(len(lines), 1)
+        self.assertTrue(lines[1].startswith("  "))
+        # round-trip identical semantics across both modes
+        self.assertEqual(json.loads(pretty.stdout), env_default)
+        self.assertEqual(env_default["doc"]["annotation"], "Entry — ünïcode check")
 
     def test_deterministic_repeated_runs(self):
         first = run_cli(*self.base_args())

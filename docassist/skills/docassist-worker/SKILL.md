@@ -47,7 +47,8 @@ read → prepare → chat approval → apply → caller-side transport commit
 
 1. **Read.** Inspect the corpus with `list`, `outline`, `open`, `resolve`,
    `terms`. These are strictly read-only, never touch git, and print a JSON
-   envelope with exit 0 (ok) or 1 (refused).
+   envelope with exit 0 (ok) or 1 (refused). Default stdout is compact
+   one-line JSON; `--pretty` switches to `indent=2` for human reading.
 2. **Author the intent.** Build an element-intent JSON (schema below) and
    save it to a file outside the corpus (e.g. a session scratch dir).
 3. **Prepare.** `docassist prepare --root R --corpus C --intent <path>`
@@ -153,7 +154,11 @@ envelope, relay `changed_paths`, let the caller commit:
 
 ## Refusal codes and handling
 
-A refused envelope has `"ok": false` with `code` and `message`. Never retry
+A refused envelope has `"ok": false` with `code` and `message`, plus
+`recovery` — exactly one key: `heal` (run the named healing command and retry)
+or `next` (perform the named corrective step). `ID_UNRESOLVED` additionally
+carries the mechanical `hint: "try 'resolve --id'"` (a fixed string —
+resolution is exact-id only, never a similarity suggestion). Never retry
 with weakened arguments; surface the refusal to the operator.
 
 | Code | Meaning | Your action |
@@ -180,8 +185,9 @@ findings let defects accumulate silently (an accepted concept risk).
 
 ## Scope class map
 
-Pass `--class-map PATTERN=class` (repeatable; replaces, never merges, the
-default `CHANGELOGS=exempt sessions=decision-record`) and
+Pass `--class-map PATTERN=class` (repeatable; merges with the
+default `CHANGELOGS=exempt sessions=decision-record` — an explicit entry wins
+over a default sharing its prefix) and
 `--corpus-root LABEL=PATH` for foreign corpora. Only `glossary`-class docs
 seed the term vocabulary for `terms`.
 

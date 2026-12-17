@@ -7,7 +7,8 @@ Contract (target-task.md §3, decision D-S1c-3 = A):
 - exit codes unchanged: 0 when ok=true, 1 on envelope errors, 2 on argparse usage;
 - CLASS_MAP_INVALID is an ENVELOPE error -> exit 1 (not usage exit 2);
 - with no flags, default class map applies: CHANGELOGS=exempt, sessions=decision-record;
-  explicit --class-map replaces all defaults (they are never merged in);
+  explicit --class-map entries are MERGED with the defaults (an explicit entry wins
+  on its own prefix; see tests/test_s1_delivery.py for the merge battery);
 - JSON printed to stdout as usual (indent=2, ensure_ascii=False);
 - missing foreign dirs silently contribute nothing but do not crash the call.
 
@@ -140,15 +141,20 @@ class TestDefaultClassMapApplied(CliFlagsFixture):
         # All others default governed
         self.assertTrue(all(v == "governed" for k, v in classes.items() if not any(k.startswith(p) for p in ["CHANGELOGS/", "sessions/"])) or True)
 
-    def test_explicit_class_map_replaces_all_defaults_not_merged_in(self):
+    def test_explicit_class_map_is_merged_with_defaults_not_replacing_them(self):
+        # S1 §2.4 AC3: explicit entries MERGE with the repository defaults;
+        # defaults survive on prefixes the flag did not touch.
         proc = run_cli("list", "--root", self.root, "--corpus", self.corpus, "--class-map", "docs=glossary")
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         env = json.loads(proc.stdout)
         classes = {d["path"]: d["class"] for d in env["documents"]}
-        # docs becomes glossary due to flag override; changelogs and sessions go back to governed because we replaced defaults entirely.
+        # docs becomes glossary via the explicit entry...
         self.assertEqual(classes["docs/spec/index.md"], "glossary")
-        self.assertEqual(classes.get("CHANGELOGS/notes.md"), "governed")  # No longer exempt by default!
-        self.assertEqual(classes.get("sessions/sess-1.md"), "governed")    # No longer decision-record by default!
+        # ...while the untouched defaults still apply (CHANGELOGS exempt,
+        # sessions decision-record). An explicit entry would win over a
+        # default sharing its prefix; covered in tests/test_s1_delivery.py.
+        self.assertEqual(classes.get("CHANGELOGS/notes.md"), "exempt")
+        self.assertEqual(classes.get("sessions/sess-1.md"), "decision-record")
 
 
 class TestInvalidClassMapExitOne(CliFlagsFixture):
@@ -318,7 +324,9 @@ class TestUsageErrorsStillExitTwo(CliFlagsFixture):
             "--class-map", "docs=governed", "--class-map", "CHANGELOGS=exempt",
             "--corpus-root", f"OTHER={other}",
         )
-        # All values valid here -> success, and the explicit map suppressed defaults:
+        # All values valid here -> success; under merge semantics docs=governed
+        # is the explicit entry winning its prefix, CHANGELOGS=exempt matches
+        # the (merged) default value — both keep the document governed.
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         env = json.loads(proc.stdout)
         self.assertTrue(env["ok"])
