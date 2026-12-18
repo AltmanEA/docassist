@@ -6,7 +6,9 @@ Contract (target-task.md §§Operator decision 1):
   ``"PREFIX=CLASS"`` strings) and ``corpus_roots=()``;
 - PREFIX is a relative posix path prefix of the document (no leading/trailing
   ``/``); matching is longest-prefix-wins over the document's relative posix
-  path; no match -> ``"governed"``;
+  path — a prefix names either a directory subtree or the document file
+  itself (segment-aligned, never cutting a path segment); no match ->
+  ``"governed"``;
 - CLASS must be one of ``governed|glossary|decision-record|exempt|free-form``;
   any other value (or a malformed entry such as ``"bad"``) yields error
   envelope ``error.code == "CLASS_MAP_INVALID"``, ``audit == []``;
@@ -146,6 +148,41 @@ class TestClassMatching(ClassMapFixture):
                 env = list_documents(self.root, self.corpus, class_map=(f"docs={cls}",))
                 self.assertTrue(env["ok"], msg=f"class {cls} rejected")
                 self.assertEqual(self.classes_by_path(env)["docs/spec/index.md"], cls)
+
+    def test_file_level_entry_matches_exact_document(self):
+        # BLG-sess-docassist-pilot-1: a prefix naming a WHOLE file path must
+        # classify that document (longest-prefix match over the relative
+        # posix path includes matching the document itself).
+        env = list_documents(
+            self.root, self.corpus, class_map=("CHANGELOGS/notes.md=exempt",)
+        )
+        self.assertTrue(env["ok"])
+        classes = self.classes_by_path(env)
+        self.assertEqual(classes["CHANGELOGS/notes.md"], "exempt")
+        self.assertEqual(classes["docs/spec/index.md"], "governed")
+        self.assertEqual(classes["sessions/sess-1.md"], "governed")
+
+    def test_file_level_entry_beats_shallower_directory_entry(self):
+        env = list_documents(
+            self.root,
+            self.corpus,
+            class_map=(
+                "CHANGELOGS=governed",
+                "CHANGELOGS/notes.md=exempt",
+            ),
+        )
+        self.assertTrue(env["ok"])
+        classes = self.classes_by_path(env)
+        self.assertEqual(classes["CHANGELOGS/notes.md"], "exempt")
+
+    def test_prefix_without_segment_boundary_does_not_match(self):
+        # 'docs/spe' is a raw string prefix of 'docs/spec/index.md' but not a
+        # path prefix: matching is segment-aligned, so it must stay governed.
+        env = list_documents(
+            self.root, self.corpus, class_map=("docs/spe=exempt",)
+        )
+        self.assertTrue(env["ok"])
+        self.assertEqual(self.classes_by_path(env)["docs/spec/index.md"], "governed")
 
     def test_leading_slash_prefix_does_not_match(self):
         # '/docs' has a leading slash: per contract PREFIX carries no '/'-ends,

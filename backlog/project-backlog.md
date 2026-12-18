@@ -25,7 +25,8 @@
 - related_subjects: SUBJ-002
 - severity: high
 - impact: selective governance on a mixed tree inexpressible (KC-1 blocking for live-corpus migration); README/docstring promise longest-prefix match — prose-contract divergence with code (classify.py:56)
-- status: open
+- status: resolved
+- annotation: resolved 2026-12-18 — code aligned to promised longest-prefix semantics: classify_path also matches a prefix equal to the document path (segment-aligned, file-level entries legal); prose contracts (classify/read docstrings, INSTALL.md, worker SKILL.md) synced; tests test_class_map.py file-level cases
 - justification_hash: sha256:594a6886e0f8cdd603f0fbc35d0b895cd2bbae711495f8b15b7999b3a049f28c
 
 ## BLG-sess-docassist-pilot-2

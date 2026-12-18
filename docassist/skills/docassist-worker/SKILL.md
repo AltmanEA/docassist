@@ -260,7 +260,8 @@ plus `search`. Off-contract `grep`/`cat` loses the element_id you need for
 Pass `--class-map PATTERN=class` (repeatable; merges over the profile
 `class_map` and the default `CHANGELOGS=exempt sessions=decision-record` —
 three layers, explicit flags > profile > defaults, a higher layer winning a
-shared prefix) and
+shared prefix; PATTERN names a directory subtree or a single document file,
+longest segment-aligned prefix wins) and
 `--corpus-root LABEL=PATH` for foreign corpora. Only `glossary`-class docs
 seed the term vocabulary for `terms`.
 

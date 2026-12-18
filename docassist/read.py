@@ -23,7 +23,9 @@ Envelope contract (target-task.md §§1–3):
 Slice S1c additions (keyword parameters, defaults preserve prior behaviour):
 
 - ``class_map``: iterable of ``"PREFIX=CLASS"`` strings; longest-prefix-wins
-  over the document's relative posix path, default ``governed``; a malformed
+  over the document's relative posix path (a prefix matches the document
+  itself or one of its ancestor directories, segment-aligned; file-level
+  entries are legal), default ``governed``; a malformed
   entry yields the envelope error ``CLASS_MAP_INVALID`` (audit always ``[]``);
 - ``corpus_roots``: iterable of ``"LABEL=PATH"`` strings naming foreign
   corpora for cross-corpus resolution (``by_id`` only); a PATH that is not an

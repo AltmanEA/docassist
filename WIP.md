@@ -4,4 +4,5 @@ Archived task history: see `WIP-ARCHIVE.md` (repository root, implementation fil
 
 ## Archived
 
+2026-12-18: BLG-sess-docassist-pilot-1 — classify_path longest-prefix fix (file-level class_map entries now match the document path itself, segment-aligned; tests-first, prose contracts synced: classify.py/read.py docstrings, INSTALL.md, docassist-worker SKILL.md; full suite 716 passed)
 2026-12-17: BLG-sessmeta-1 tooling step — element-metadata advisory detector in check_all.py (tests + rule group + README prose-contract sync; medium ceiling, dual-tree, never-gating; 60 informational findings on live corpus, no bulk corpus completion)

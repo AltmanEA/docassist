@@ -4,8 +4,9 @@ A scope class is the derived audit-scope label of one governed document. The
 map is an iterable of ``"PREFIX=CLASS"`` strings (CLI flag ``--class-map``,
 repeated): *PREFIX* is a relative posix path prefix without leading or
 trailing ``/``; each entry splits on the FIRST ``=`` only; matching is
-longest-prefix-wins over the document's relative posix path; no match yields
-``governed``.
+longest-prefix-wins over the document's relative posix path — a prefix
+matches when it names the document itself (file-level entry) or one of its
+ancestor directories, always segment-aligned; no match yields ``governed``.
 
 Validation is strict: any malformed entry, empty prefix/class, or class outside
 the allowed set raises :class:`ClassMapError`, surfaced by the read operations
@@ -49,11 +50,17 @@ def parse_class_map(entries) -> dict[str, str]:
 
 
 def classify_path(rel_path: str, mapping: dict[str, str]) -> str:
-    """Longest-prefix-wins class of the relative posix path *rel_path*."""
+    """Longest-prefix-wins class of the relative posix path *rel_path*.
+
+    A *prefix* matches when it equals the document path (file-level entry) or
+    names one of its ancestor directories; matching is segment-aligned, so a
+    raw string prefix that cuts a path segment (``docs/spe`` vs
+    ``docs/spec/index.md``) never matches.
+    """
     best_prefix = ""
     best_class = DEFAULT_CLASS
     for prefix, cls in sorted(mapping.items()):
-        if rel_path.startswith(prefix + "/"):
+        if rel_path == prefix or rel_path.startswith(prefix + "/"):
             if len(prefix) > len(best_prefix):
                 best_prefix = prefix
                 best_class = cls

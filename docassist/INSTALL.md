@@ -87,7 +87,10 @@ Entries are `PATTERN=class`; repeated flags MERGE over the profile
 `class_map` and the default map `CHANGELOGS=exempt`,
 `sessions=decision-record` — three layers (explicit flags > profile >
 defaults), a higher layer winning a shared prefix, zero flags behaving
-exactly as the layers below supply.
+exactly as the layers below supply. A `PATTERN` may name a directory
+(classifying its whole subtree) or a single document file
+(`docs/spec/index.md=exempt`); a longest match wins and matching is
+segment-aligned (a prefix that cuts a path segment never matches).
 Classes that
 matter: `glossary` (term vocabulary for `terms`), `exempt` (skipped by
 governed-document checks). Use `--corpus-root LABEL=PATH` (repeatable) to
