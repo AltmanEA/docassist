@@ -1154,8 +1154,10 @@ class _DocRewriter:
     Every buffered edit carries the ORIGINAL 0-based line index it refers to;
     ``serialize`` consumes them in DESCENDING original-index order (the
     contract's delete-safe processing) over one shared cursor, so earlier
-    edits never disturb later positions. Overlapping spans are refused by the
-    caller before any edit is planned.
+    edits never disturb later positions. Ops that touch overlapping original
+    line ranges are refused by the caller before any edit is planned; each op's
+    touch interval lives in ``_EditPlan.spans_by_op`` (NOT its whole subtree
+    span — BLG-sess-docassist-pilot-2).
     """
 
     def __init__(self, original_text: str, rel_path: str) -> None:
@@ -1300,10 +1302,12 @@ def apply(root: str, corpus: str, intent: dict, digest: str, *, class_map=(),
     used only as a staleness GATE and refreshed afterwards); verifies *digest*
     against a fresh recompute (:data:`docassist.intent.intent_digest`), refuses
     re-application through the durable changelog record (ALREADY_APPLIED wins
-    over a now-stale base_version), checks op preconditions, detects overlapping
-    ops (INCONSISTENT naming both op indices), then performs TWO writes and
-    nothing more: ONE atomic replace of the ENTIRE target document (version
-    bumped per D-S3-4/A, metadata rebuilt in canonical field order; a
+    over a now-stale base_version), checks op preconditions, detects ops whose
+    ACTUAL touched lines intersect (touch intervals — not subtree spans, so
+    parent+descendant edits coexist; INCONSISTENT naming both op indices), then
+    performs TWO writes and nothing more: ONE atomic replace of the ENTIRE
+    target document (version bumped per D-S3-4/A, metadata rebuilt in
+    canonical field order; a
     replace_annotation op targeting the DOCUMENT element folds its annotation
     into that same rebuild, so the document keeps ONE metadata line carrying
     annotation + bumped version + changelog stamp and the record's
@@ -1702,7 +1706,9 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
     plan = _plan_edits(rewriter, scan, intent, op_targets, _mint_override)
 
     # Overlap guard BEFORE any edit lands (oranges→apples ordering aside:
-    # spans compared over ORIGINAL line numbers; inserts excluded).
+    # each op's ACTUAL touch interval compared over ORIGINAL line numbers;
+    # inserts excluded). A parent merely containing a descendant is NOT an
+    # overlap — only genuinely shared lines refuse (BLG-sess-docassist-pilot-2).
     for i in range(len(plan.spans_by_op)):
         for j in range(i + 1, len(plan.spans_by_op)):
             si, sj = plan.spans_by_op[i], plan.spans_by_op[j]
@@ -2183,7 +2189,17 @@ def _summary_line_applied(op: dict, element) -> str:
 
 
 class _EditPlan:
-    """Resolved per-op edit descriptors plus the changelog elements field."""
+    """Resolved per-op edit descriptors plus the changelog elements field.
+
+    ``spans_by_op`` holds ONE entry per op — the half-open ``[start, end)``
+    interval of ORIGINAL (0-based) lines the op ACTUALLY TOUCHES, or ``None``
+    for overlap-exempt positional ops: annotation → the element's metadata
+    line, rename → its heading line, body → its body block (may be empty),
+    delete → the FULL subtree span, DOCUMENT-targeted annotation → the
+    document metadata line. The caller's overlap guard compares THESE, so
+    containment (parent subtree over a descendant edit) never triggers a
+    false refusal — only genuinely shared lines do (BLG-sess-docassist-pilot-2).
+    """
 
     def __init__(self) -> None:
         self.spans_by_op: list[tuple[int, int] | None] = []
@@ -2200,12 +2216,20 @@ class _EditPlan:
 
 def _plan_edits(rewriter: "_DocRewriter", scan, intent: dict,
                 op_targets: list, _mint_override) -> "_EditPlan":
-    """Turn every op into concrete line-buffer actions (overlap-checked).
+    """Turn every op into concrete line-buffer actions (touch-checked).
 
     Every element-targeted op lands as ONE buffered action on the rewriter's
     original line indices; positional inserts (insert_after/mint) are exempt
-    from the overlap guard. Minted ids come from *_mint_override(taken)* when
-    given, else :func:`docassist.mint.mint_id` with the FULL taken set (every
+    from the overlap guard. Per-op records ride ``plan.spans_by_op``: the
+    half-open ``[start, end)`` interval of ORIGINAL lines the op ACTUALLY
+    TOUCHES — annotation → its metadata line, rename → its heading line, body
+    → its body block, delete → the FULL subtree span (it removes everything
+    inside), DOCUMENT-targeted annotation → the document metadata line,
+    positional → ``None`` — so the caller's guard refuses only ops genuinely
+    touching the same lines, never a parent whose subtree merely CONTAINS a
+    descendant edit (BLG-sess-docassist-pilot-2). Minted ids come from
+    *_mint_override(taken)* when given, else :func:`docassist.mint.mint_id` with
+    the FULL taken set (every
     live and alias id of the pre-apply scan); the minted id is appended to the
     buffer after each use so a second mint never repeats it. The changelog
     elements field lists the RESOLVED ids of every non-positional op in op
@@ -2268,12 +2292,13 @@ def _plan_edits(rewriter: "_DocRewriter", scan, intent: dict,
         h_idx = (element.line or 1) - 1
         span = rewriter.locate_by_line(h_idx)
         meta_idx = _element_meta_index(rewriter.lines, h_idx)
-        plan.spans_by_op.append(span)
         resolved_token = (element.id if element is not None else None) or "none"
 
         if kind == "replace_body":
             body_start, body_end = _body_block_bounds(rewriter.lines, h_idx,
                                                       meta_idx, span[1])
+            # Touch = the body block itself; an empty block never overlaps.
+            plan.spans_by_op.append((body_start, body_end))
             flat: list[str] = []
             for para in _split_paragraphs(op.get("body", "")):
                 flat.extend(para)
@@ -2293,6 +2318,13 @@ def _plan_edits(rewriter: "_DocRewriter", scan, intent: dict,
                 # line while the record claimed the v{n}->v{n+1} transition.
                 # The annotation therefore rides the rebuild as an override.
                 plan.doc_annotation = op["annotation"]
+                doc_meta_idx = _find_doc_metadata_index(rewriter.lines,
+                                                        rewriter.doc_start)
+                # Touch = that single document metadata line (None when the
+                # document has none — the D-S3-4/A rebuild owns insertion).
+                plan.spans_by_op.append(
+                    None if doc_meta_idx is None
+                    else (doc_meta_idx, doc_meta_idx + 1))
             else:
                 if meta_idx is None:  # pragma: no cover — fixture trees carry one
                     raise _GateError(
@@ -2310,16 +2342,24 @@ def _plan_edits(rewriter: "_DocRewriter", scan, intent: dict,
                 fields["annotation"] = op["annotation"]
                 ordered = {n: fields[n] for n in _DOC_FIELD_ORDER if n in fields}
                 ordered.update({n: v for n, v in fields.items() if n not in ordered})
+                # Touch = ONLY the element's metadata line — never the whole
+                # subtree span (BLG-sess-docassist-pilot-2: a parent merely
+                # containing this descendant is not a conflict).
+                plan.spans_by_op.append((meta_idx, meta_idx + 1))
                 rewriter.replace_range(meta_idx, meta_idx + 1,
                                        [_build_metadata_line(ordered)])
             field_tokens.append(resolved_token)
         elif kind == "rename_label":
             level = len(_HEADING_LINE_RE.match(rewriter.lines[h_idx]).group(1))
+            # Touch = only the heading line itself.
+            plan.spans_by_op.append((h_idx, h_idx + 1))
             rewriter.replace_range(h_idx, h_idx + 1,
                                    ["#" * level + " " + op["label"]])
             field_tokens.append(resolved_token)
         elif kind == "delete":
             start, end = span
+            # delete keeps its FULL span: it removes everything inside.
+            plan.spans_by_op.append(span)
             rewriter.remove_range(start, end)
             field_tokens.append(resolved_token)
 

@@ -1290,5 +1290,286 @@ class TestOverlappingOpsInconsistent(ApplyFixture):
         self.assertFalse(os.path.exists(self.default_changelog_path()))
 
 
+class TestParentDescendantSingleIntent(ApplyFixture):
+    """BLG-sess-docassist-pilot-2 — what each op ACTUALLY TOUCHES, not its span.
+
+    Operator-approved semantics: the overlap guard compares per-op touch spans
+    (original 0-based half-open line intervals), never element subtree spans.
+    A ``replace_annotation`` touches ONLY its own metadata line and a
+    ``rename_label`` ONLY its heading line, so parent + descendant annotation/
+    label edits coexist in ONE intent while genuinely overlapping edits stay
+    refused with INCONSISTENT naming both op indices: two annotation ops on
+    the SAME metadata line, or a ``delete`` ancestor whose FULL-span delete
+    covers the descendant's touched line. RED before the fix (the subtree-span
+    comparison falsely refuses every containment pair), GREEN after.
+    """
+
+    def annot_intent(self, *ops, **overrides) -> dict:
+        """Multi-op intent builder; base_version "0" over the pristine host."""
+        payload = {
+            "intent_id": "intent-parent-descendant",
+            "corpus": CORPUS,
+            "doc_id": HOST_DOC_ID,
+            "base_version": "0",
+            "summary": "Annotate the branch without swallowing it.",
+            "ops": list(ops),
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_parent_and_descendant_annotations_apply_in_one_intent(self):
+        before_text = read(self.host_path())
+        intent = self.annot_intent({
+            "op": "replace_annotation",
+            "target": {"element_id": PARENT_L1_ID},
+            "precondition_hash": ref_hash_of(PARENT_L1_ID),
+            "annotation": "Sharper first section annotation.",
+            "rationale": "Annotation drifted.",
+            "annotation_reviewed": True,
+        }, {
+            "op": "replace_annotation",
+            "target": {"element_id": DETAIL_L2_ID},
+            "precondition_hash": ref_hash_of(DETAIL_L2_ID),
+            "annotation": "Sharper detail annotation.",
+            "rationale": "Annotation drifted.",
+            "annotation_reviewed": True,
+        })
+        env = self.do_apply(intent)
+        report = self.assert_applied_shape(env)
+        self.assertEqual((report["doc_version_before"],
+                          report["doc_version_after"]), ("0", "1"))
+        after_lines = read(self.host_path()).splitlines()
+        before_lines = before_text.splitlines()
+        # Each element's OWN metadata line carries its own new annotation,
+        # byte-exact (old fixture values necessarily gone).
+        parent_idx = next(i for i, ln in enumerate(before_lines)
+                          if f"@id: {PARENT_L1_ID}" in ln)
+        child_idx = next(i for i, ln in enumerate(before_lines)
+                         if f"@id: {DETAIL_L2_ID}" in ln)
+        self.assertEqual(
+            after_lines[parent_idx],
+            f"<!-- @id: {PARENT_L1_ID} | @annotation: "
+            f"Sharper first section annotation. -->")
+        self.assertEqual(
+            after_lines[child_idx],
+            f"<!-- @id: {DETAIL_L2_ID} | @annotation: "
+            f"Sharper detail annotation. -->")
+        # Diff = EXACTLY three lines: document metadata rebuild + the two
+        # element metadata lines; everything else byte-identical.
+        diffs = [i for i, (a, b) in enumerate(zip(before_lines, after_lines))
+                 if a != b]
+        self.assertEqual(diffs, sorted([1, parent_idx, child_idx]), diffs)
+        # Changelog record: elements field in op order, v0->v1 transition.
+        content = read(self.default_changelog_path())
+        records = [ln for ln in content.split("\n")[2:] if ln.strip()]
+        self.assertEqual(len(records), 1, content)
+        match = re.match(RECORD_RE, records[0])
+        self.assertIsNotNone(match, records[0])
+        (_iid, rec_digest, rec_doc, v_before, v_after, elements,
+         _one) = match.groups()
+        self.assertEqual(elements.split(","), [PARENT_L1_ID, DETAIL_L2_ID],
+                         elements)
+        self.assertEqual((v_before, v_after), ("0", "1"))
+        self.assertEqual(rec_doc, HOST_DOC_ID)
+        self.assertEqual(rec_digest, report["intent_digest"])
+
+    def test_doc_level_annotation_plus_descendant_annotation_lands_one_doc_line(self):
+        before_text = read(self.host_path())
+        intent = self.annot_intent({
+            "op": "replace_annotation",
+            "target": {"element_id": HOST_DOC_ID},
+            "precondition_hash": ref_hash_of(HOST_DOC_ID),
+            "annotation": "Revised host annotation.",
+            "rationale": "Doc-level annotation rework.",
+            "annotation_reviewed": True,
+        }, {
+            "op": "replace_annotation",
+            "target": {"element_id": DETAIL_L2_ID},
+            "precondition_hash": ref_hash_of(DETAIL_L2_ID),
+            "annotation": "Sharper detail annotation.",
+            "rationale": "Annotation drifted.",
+            "annotation_reviewed": True,
+        }, intent_id="intent-doc-and-child")
+        env = self.do_apply(intent)
+        report = self.assert_applied_shape(env)
+        self.assertEqual((report["doc_version_before"],
+                          report["doc_version_after"]), ("0", "1"))
+        after_lines = read(self.host_path()).splitlines()
+        before_lines = before_text.splitlines()
+        # EXACTLY ONE document-metadata line survives, carrying the new doc
+        # annotation + bumped version + changelog stamp in canonical order.
+        meta_lines = [i for i, ln in enumerate(after_lines)
+                      if ln.startswith(f"<!-- @id: {HOST_DOC_ID}")]
+        self.assertEqual(meta_lines, [1], after_lines)
+        self.assertEqual(
+            after_lines[1],
+            f"<!-- @id: {HOST_DOC_ID} | @annotation: Revised host annotation."
+            f" | @version: 1 | @changelog: applied intent-doc-and-child -->")
+        # The child's own metadata line carries its own new annotation.
+        child_idx = next(i for i, ln in enumerate(before_lines)
+                         if f"@id: {DETAIL_L2_ID}" in ln)
+        self.assertEqual(
+            after_lines[child_idx],
+            f"<!-- @id: {DETAIL_L2_ID} | @annotation: "
+            f"Sharper detail annotation. -->")
+        # Everything else byte-identical: diff = exactly the two lines.
+        diffs = [i for i, (a, b) in enumerate(zip(before_lines, after_lines))
+                 if a != b]
+        self.assertEqual(diffs, [1, child_idx], diffs)
+
+    def test_rename_label_parent_plus_descendant_annotation_is_allowed(self):
+        before_text = read(self.host_path())
+        intent = self.annot_intent({
+            "op": "rename_label",
+            "target": {"element_id": PARENT_L1_ID},
+            "precondition_hash": ref_hash_of(PARENT_L1_ID),
+            "label": "Renamed Section One",
+            "rationale": "Label misfits content.",
+            "annotation_reviewed": True,
+        }, {
+            "op": "replace_annotation",
+            "target": {"element_id": DETAIL_L2_ID},
+            "precondition_hash": ref_hash_of(DETAIL_L2_ID),
+            "annotation": "Sharper detail annotation.",
+            "rationale": "Annotation drifted.",
+            "annotation_reviewed": True,
+        })
+        env = self.do_apply(intent)
+        self.assert_applied_shape(env)
+        after_lines = read(self.host_path()).splitlines()
+        before_lines = before_text.splitlines()
+        # Heading renamed at its own line; the child keeps its id-bearing
+        # metadata line and gains its own new annotation.
+        h_idx = before_lines.index("## Section One")
+        self.assertEqual(after_lines[h_idx], "## Renamed Section One")
+        child_idx = next(i for i, ln in enumerate(before_lines)
+                         if f"@id: {DETAIL_L2_ID}" in ln)
+        self.assertIn(f"@id: {DETAIL_L2_ID}", after_lines[child_idx])
+        self.assertEqual(
+            after_lines[child_idx],
+            f"<!-- @id: {DETAIL_L2_ID} | @annotation: "
+            f"Sharper detail annotation. -->")
+        # Diff = exactly three lines: document metadata rebuild, the renamed
+        # heading and the child's metadata line — nothing else.
+        diffs = [i for i, (a, b) in enumerate(zip(before_lines, after_lines))
+                 if a != b]
+        self.assertEqual(diffs, sorted([1, h_idx, child_idx]), diffs)
+
+    def test_replace_body_plus_annotation_on_same_element_disjoint_touches(self):
+        before_text = read(self.host_path())
+        intent = self.annot_intent({
+            "op": "replace_body",
+            "target": {"element_id": DETAIL_L2_ID},
+            "precondition_hash": ref_hash_of(DETAIL_L2_ID),
+            "body": "Detail body rewritten alongside its annotation.",
+            "rationale": "Body and annotation both stale.",
+            "annotation_reviewed": False,
+        }, {
+            "op": "replace_annotation",
+            "target": {"element_id": DETAIL_L2_ID},
+            "precondition_hash": ref_hash_of(DETAIL_L2_ID),
+            "annotation": "Sharper detail annotation.",
+            "rationale": "Annotation drifted too.",
+            "annotation_reviewed": True,
+        })
+        env = self.do_apply(intent)
+        self.assert_applied_shape(env)
+        after_lines = read(self.host_path()).splitlines()
+        before_lines = before_text.splitlines()
+        # The body rewrite EXCLUDES the metadata line (touch sets disjoint),
+        # so BOTH edits land on the same element: old body text gone...
+        self.assertNotIn("Detail body here.", after_lines)
+        self.assertIn("Detail body rewritten alongside its annotation.",
+                      after_lines)
+        # ...and the metadata line carries the NEW annotation (not replaced
+        # by the body, not the old value).
+        c_idx = next(i for i, ln in enumerate(before_lines)
+                     if f"@id: {DETAIL_L2_ID}" in ln)
+        self.assertEqual(
+            after_lines[c_idx],
+            f"<!-- @id: {DETAIL_L2_ID} | @annotation: "
+            f"Sharper detail annotation. -->")
+        # Nothing but that element's block plus the doc rebuild moved: the
+        # H1 and Section Two survive byte-identical from their neighbours.
+        sec_two = before_lines.index("## Section Two")
+        self.assertEqual(
+            after_lines[after_lines.index("## Section Two"):],
+            before_lines[sec_two:])
+        self.assertEqual(after_lines[0], before_lines[0])
+        self.assertEqual(after_lines[2], before_lines[2])  # intro paragraph
+
+    def test_two_annotations_on_one_element_refuse_naming_both_ops(self):
+        before = tree_snapshot(self.root)
+        before_names = dir_names(os.path.dirname(self.host_path()))
+        intent = self.annot_intent({
+            "op": "replace_annotation",
+            "target": {"element_id": DETAIL_L2_ID},
+            "precondition_hash": ref_hash_of(DETAIL_L2_ID),
+            "annotation": "First attempt wins?",
+            "rationale": "Contradictory on purpose.",
+            "annotation_reviewed": True,
+        }, {
+            "op": "replace_annotation",
+            "target": {"element_id": DETAIL_L2_ID},
+            "precondition_hash": ref_hash_of(DETAIL_L2_ID),
+            "annotation": "Second claim on the same line.",
+            "rationale": "Contradictory on purpose.",
+            "annotation_reviewed": True,
+        })
+        # Schema-valid with genuine hashes: prepare succeeds (it has NO
+        # overlap gate); only apply may refuse — same pattern as
+        # TestOverlappingOpsInconsistent.
+        prep_env, violations = prepare_envelope(self.root, intent)
+        self.assertEqual(violations, [])
+        self.assertTrue(prep_env["ok"], f"prepare over overlap intent: {prep_env}")
+        from docassist.write import apply as apply_fn
+        env = apply_fn(self.root, CORPUS, intent,
+                       prep_env["report"]["intent_digest"],
+                       _mint_override=lambda taken: MINTED_TEST_ID)
+        self.assert_error(env, "INCONSISTENT")
+        msg = env["error"]["message"]
+        self.assertIn("ops[0]", msg)
+        self.assertIn("ops[1]", msg)
+        # Zero writes: snapshot/dir names unchanged, no changelog file.
+        self.assertEqual(tree_snapshot(self.root), before)
+        self.assertEqual(dir_names(os.path.dirname(self.host_path())),
+                         before_names)
+        self.assertFalse(os.path.exists(self.default_changelog_path()))
+
+    def test_delete_parent_plus_descendant_annotation_stays_refused(self):
+        before = tree_snapshot(self.root)
+        before_names = dir_names(os.path.dirname(self.host_path()))
+        intent = self.annot_intent({
+            "op": "delete",
+            "target": {"element_id": PARENT_L1_ID},
+            "precondition_hash": ref_hash_of(PARENT_L1_ID),
+            "rationale": "Remove the whole branch.",
+            "annotation_reviewed": False,
+        }, {
+            "op": "replace_annotation",
+            "target": {"element_id": DETAIL_L2_ID},
+            "precondition_hash": ref_hash_of(DETAIL_L2_ID),
+            "annotation": "Sharpen a doomed child anyway.",
+            "rationale": "Contradictory on purpose.",
+            "annotation_reviewed": True,
+        })
+        # Same digest flow as TestOverlappingOpsInconsistent: real prepare
+        # passes, apply must refuse — delete keeps its FULL span (deletes
+        # everything inside → covers the descendant's metadata line).
+        prep_env, violations = prepare_envelope(self.root, intent)
+        self.assertEqual(violations, [])
+        self.assertTrue(prep_env["ok"], f"prepare over overlap intent: {prep_env}")
+        from docassist.write import apply as apply_fn
+        env = apply_fn(self.root, CORPUS, intent,
+                       prep_env["report"]["intent_digest"],
+                       _mint_override=lambda taken: MINTED_TEST_ID)
+        self.assert_error(env, "INCONSISTENT")
+        msg = env["error"]["message"]
+        self.assertIn("ops[0]", msg)
+        self.assertIn("ops[1]", msg)
+        self.assert_failure_hygiene(before, read(self.host_path()), False,
+                                    before_names)
+
+
 if __name__ == "__main__":
     unittest.main()

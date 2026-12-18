@@ -35,7 +35,8 @@
 - related_subjects: SUBJ-002
 - severity: medium
 - impact: bulk annotation of a whole element tree requires depth-layered intents (~3x intent count plus per-layer base_version rebase); whole-tree authoring cost inflated for migration
-- status: open
+- status: resolved
+- annotation: resolved 2026-12-18 — overlap guard compares per-op ACTUAL touch intervals (annotation→metadata line, rename→heading line, body→body block, delete→full span, doc-annotation→doc metadata line, positional exempt) instead of subtree spans; parent+descendant edits coexist in one intent, genuinely same-lines conflicts (two annotations on one element, delete ancestor + inner edit) still INCONSISTENT naming both ops; tests-first TestParentDescendantSingleIntent in test_apply.py (6 cases, anti-reversed-TDD red→green, TestOverlappingOpsInconsistent unchanged), prose contracts synced (write.py docstrings, docassist/README.md, worker SKILL.md); full suite 724 passed
 - justification_hash: sha256:26bfca917fc3f935cdc0c0b4ea874335f3ad2f944414c2d37ad7a499844726f9
 
 ## BLG-sess-docassist-pilot-3

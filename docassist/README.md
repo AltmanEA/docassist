@@ -134,6 +134,19 @@ carries the new annotation together with the bumped `@version` and the
 happened (BLG-sess-docassist-pilot-3: an earlier build buffered the annotation
 edit as a SECOND metadata line, which the first-line-only parser never saw).
 
+**Overlap semantics (what a refusal really means).** Apply refuses an intent
+with `INCONSISTENT` (naming both op indices) only when two ops ACTUALLY TOUCH
+the same lines of the target document — per-op touch intervals, never whole
+subtree spans: an element `replace_annotation` touches its metadata line, a
+`rename_label` its heading line, a `replace_body` its body block, a `delete`
+its FULL span (it removes everything inside), a document-targeted
+`replace_annotation` the document metadata line; positional inserts are
+exempt. So a parent-level and a descendant-level edit in ONE intent coexist
+(BLG-sess-docassist-pilot-2: the old subtree-span comparison refused every
+containment pair, inflating whole-tree annotation to ~3x layered intents),
+while genuinely contradictory edits stay refused — two annotation ops on the
+same element, or a `delete` ancestor plus any edit inside its branch.
+
 ## Digest binding
 
 `intent_digest` binds the approved text to the bytes: it is computed over the
