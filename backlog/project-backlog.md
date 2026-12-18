@@ -18,3 +18,30 @@
 - annotation: promoted by operator 2026-12-17 (candidate O, sess-meta-principles §5)
 
 
+
+## BLG-sess-docassist-pilot-1
+- summary: file-level class_map entries unsatisfiable: classify.py matches only strict directory prefixes
+- origin: sess-docassist-pilot/orchestrator
+- related_subjects: SUBJ-002
+- severity: high
+- impact: selective governance on a mixed tree inexpressible (KC-1 blocking for live-corpus migration); README/docstring promise longest-prefix match — prose-contract divergence with code (classify.py:56)
+- status: open
+- justification_hash: sha256:594a6886e0f8cdd603f0fbc35d0b895cd2bbae711495f8b15b7999b3a049f28c
+
+## BLG-sess-docassist-pilot-2
+- summary: overlap gate refuses parent+descendant replace_annotation in one intent (subtree-span line ranges)
+- origin: sess-docassist-pilot/orchestrator
+- related_subjects: SUBJ-002
+- severity: medium
+- impact: bulk annotation of a whole element tree requires depth-layered intents (~3x intent count plus per-layer base_version rebase); whole-tree authoring cost inflated for migration
+- status: open
+- justification_hash: sha256:26bfca917fc3f935cdc0c0b4ea874335f3ad2f944414c2d37ad7a499844726f9
+
+## BLG-sess-docassist-pilot-3
+- summary: doc-level replace_annotation does not bump @version yet its changelog record claims v{n}->v{n+1}
+- origin: sess-docassist-pilot/orchestrator
+- related_subjects: SUBJ-002
+- severity: medium
+- impact: changelog (the commit-audit artifact of record) carries transitions that never occurred; doc-annotation bump semantics undefined — either bump or exempt-and-fix the record
+- status: open
+- justification_hash: sha256:423654de3a959680317d29f8b698dfc9747b1800a90e466f516620e0b52e170c
