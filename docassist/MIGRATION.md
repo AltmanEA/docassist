@@ -118,6 +118,14 @@ defects:
 `resolve` walks `@replaces` chains for any identifier retired by a split or
 merge during Phase 1.
 
+> **F-010 (BLG-sess-docassist-pilot-5, open, medium)**: a tree interrupted
+> mid-apply can carry `@changelog: applied …` stamps without their records —
+> reads then answer `INCONSISTENT`. The CLI `prepare` refuses such a tree; the
+> changelog-completed heal arm arms only in-process (`changelog is None`), so
+> there is NO CLI recovery path. If audit shows this state on staging, do not
+> retry `prepare` — restore the staging copy from the Phase-2 mint snapshot
+> and escalate (staging-only hazard; never hand-edit stamps).
+
 ### Phase 4 — polygon validation (concept §11)
 
 Add stress cases to the governed copy (deep-but-capped trees, in-flight
