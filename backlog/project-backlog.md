@@ -48,3 +48,21 @@
 - status: resolved
 - annotation: resolved 2026-12-18 — operator chose BUMP semantics: doc-targeted replace_annotation folds its annotation into the D-S3-4/A document-metadata rebuild (one metadata line: annotation + @version n+1 + @changelog stamp; record truthful); tests-first TestApplyDocLevelAnnotation in test_apply.py, prose contracts synced (write.py docstrings, docassist/README.md, worker SKILL.md); full suite 718 passed
 - justification_hash: sha256:423654de3a959680317d29f8b698dfc9747b1800a90e466f516620e0b52e170c
+
+## BLG-sess-docassist-pilot-4
+- summary: insert_after/mint render empty metadata fields (blank H2 heading plus '@annotation:' with no value) into the corpus
+- origin: sess-docassist-pilot/orchestrator
+- related_subjects: SUBJ-002
+- severity: high
+- impact: docassist's own apply output carries PARSE_ERROR findings with severity error and the minted ids then refuse ID_UNRESOLVED on reads; prepare/apply pass the op silently — write path produces a state its own read path cannot parse (P1 before any live migration); fix direction: omit absent optional fields when rendering, or require them
+- status: open
+- justification_hash: sha256:6148e2285f389f254b6df5ffafc61d2e8650b47de6b9ca5de043f7ef0d0b4f65
+
+## BLG-sess-docassist-pilot-5
+- summary: heal arm arms only in-process: CLI prepare refuses INCONSISTENT over a crash tree so the fix-arm digest is not obtainable via CLI
+- origin: sess-docassist-pilot/orchestrator
+- related_subjects: SUBJ-002
+- severity: medium
+- impact: the INCONSISTENT envelope's own recovery line (re-apply the same intent and digest) is not executable end-to-end via the CLI; crash recovery requires in-process prepare() to re-attest the op hash — MIGRATION Phase-3 prose must state this explicitly
+- status: open
+- justification_hash: sha256:a92ea2c1ef97d07f1e72bde8cc78deebf67299509039fa31c1ba9d846637039c
