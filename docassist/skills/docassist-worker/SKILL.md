@@ -103,7 +103,7 @@ Op kinds and their required fields (each op also carries
 | `op` | target | required extra fields | notes |
 |---|---|---|---|
 | `replace_body` | `{"element_id": "E-..."}` | `body` | rewrite an element body |
-| `replace_annotation` | `{"element_id": "E-..."}` | `annotation` | sets `annotation_reviewed: true` obligation |
+| `replace_annotation` | `{"element_id": "E-..."}` | `annotation` | sets `annotation_reviewed: true` obligation; targeting the DOCUMENT's own `@id` is legal — the annotation folds into the single document metadata line, which apply rewrites with the bumped `@version` and `@changelog` stamp (one line, truthful record) |
 | `rename_label` | `{"element_id": "E-..."}` | `label` | annotation-review obligation |
 | `delete` | `{"element_id": "E-..."}` | — | removes the element |
 | `insert_after` | `{"parent_id": "E-.../D-..."}` | — | new element after a sibling |

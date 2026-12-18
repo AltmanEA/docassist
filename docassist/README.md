@@ -125,6 +125,15 @@ are never transformed by these flags. `terms --summary-only` drops only the
    becomes visible to git history. `changed_paths` is the caller's commit
    manifest; it is authoritative, complete, and never hypothetical.
 
+**Document-targeted `replace_annotation`.** An annotation op whose
+`element_id` is the document's own `@id` behaves like every other apply under
+D-S3-4/A: the document keeps exactly ONE metadata line, and that single line
+carries the new annotation together with the bumped `@version` and the
+`@changelog: applied <intent_id>` stamp. The changelog record's
+`v{n}->v{n+1}` transition therefore always names a transition that really
+happened (BLG-sess-docassist-pilot-3: an earlier build buffered the annotation
+edit as a SECOND metadata line, which the first-line-only parser never saw).
+
 ## Digest binding
 
 `intent_digest` binds the approved text to the bytes: it is computed over the

@@ -832,6 +832,105 @@ class TestApplyOperationsPerKind(ApplyFixture):
         self.assertIn(HOST_DOC_ID, seen[0])
 
 
+class TestApplyDocLevelAnnotation(ApplyFixture):
+    """BLG-sess-docassist-pilot-3 — doc-level ``replace_annotation`` semantics.
+
+    Operator-approved semantics: an annotation op targeting the DOCUMENT
+    element rides the same D-S3-4/A document-metadata rebuild every apply
+    already performs — the document keeps exactly ONE metadata line carrying
+    the new annotation, the bumped ``@version`` and the ``@changelog`` stamp,
+    so the record's ``v{n}->v{n+1}`` transition is truthful (the defect
+    rendered TWO lines: an unbumped annotation-edit line plus a stamped
+    version line, and the parser — first metadata line only — still counted
+    the document at ``v{n}``).
+    """
+
+    def doc_annot_intent(self, **overrides) -> dict:
+        payload = {
+            "intent_id": "intent-doc-annot",
+            "corpus": CORPUS,
+            "doc_id": HOST_DOC_ID,
+            "base_version": "0",
+            "summary": "Re-annotate the document itself.",
+            "ops": [{
+                "op": "replace_annotation",
+                "target": {"element_id": HOST_DOC_ID},
+                "precondition_hash": ref_hash_of(HOST_DOC_ID),
+                "annotation": "Revised host annotation.",
+                "rationale": "Doc-level annotation rework.",
+                "annotation_reviewed": True,
+            }],
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_doc_level_replace_annotation_lands_one_bumped_metadata_line(self):
+        before_text = read(self.host_path())
+        env = self.do_apply(self.doc_annot_intent())
+        report = self.assert_applied_shape(env)
+        self.assertEqual((report["doc_version_before"],
+                          report["doc_version_after"]), ("0", "1"))
+        after_lines = read(self.host_path()).splitlines()
+        before_lines = before_text.splitlines()
+        # EXACTLY ONE document-metadata line survives: the defect left a
+        # second one (the op's own rewrite alongside the rebuild's stamp).
+        meta_lines = [i for i, ln in enumerate(after_lines)
+                      if ln.startswith(f"<!-- @id: {HOST_DOC_ID}")]
+        self.assertEqual(meta_lines, [1], after_lines)
+        # Canonical field order id → annotation → version → changelog.
+        self.assertEqual(
+            after_lines[1],
+            f"<!-- @id: {HOST_DOC_ID} | @annotation: Revised host annotation."
+            f" | @version: 1 | @changelog: applied intent-doc-annot -->")
+        # Everything else byte-identical: only the metadata line moved.
+        diffs = [i for i, (a, b) in enumerate(zip(before_lines, after_lines))
+                 if a != b]
+        self.assertEqual(diffs, [1], diffs)
+        # The parser's view (FIRST metadata line — the fix-arm stamp reader)
+        # is the whole truth: bumped, re-annotated, stamped.
+        from docassist.tree import parse_document
+        parsed = parse_document(read(self.host_path()), path="docs/host.md")
+        self.assertTrue(parsed.ok)
+        self.assertEqual(parsed.document.version, "1")
+        self.assertEqual(parsed.document.annotation, "Revised host annotation.")
+        self.assertEqual(parsed.document.changelog,
+                         "applied intent-doc-annot")
+
+    def test_doc_level_record_is_truthful_and_reapply_is_already_applied(self):
+        # Digest captured BEFORE the first apply: the second delivery keeps
+        # base_version "0" while the document moved to "1", so a fresh
+        # prepare would (correctly) refuse STALE_PRECONDITION and the
+        # stamp/record reader under test could not be observed (same
+        # precedence pattern as TestGateOrderAppliedPrecedence).
+        prep_env, _ = prepare_envelope(self.root, self.doc_annot_intent())
+        self.assertTrue(prep_env["ok"], prep_env)
+        digest = prep_env["report"]["intent_digest"]
+
+        env = self.do_apply(self.doc_annot_intent(), digest=digest)
+        self.assert_applied_shape(env)
+        content = read(self.default_changelog_path())
+        records = [ln for ln in content.split("\n")[2:] if ln.strip()]
+        self.assertEqual(len(records), 1, content)
+        match = re.match(RECORD_RE, records[0])
+        self.assertIsNotNone(match, records[0])
+        (_intent_id, rec_digest, rec_doc, v_before, v_after, elements,
+         _one) = match.groups()
+        self.assertEqual((v_before, v_after), ("0", "1"))
+        self.assertEqual(rec_digest, digest)
+        self.assertEqual(rec_doc, HOST_DOC_ID)
+        self.assertEqual(elements.split(","), [HOST_DOC_ID])
+
+        # Re-delivering the SAME intent must answer ALREADY_APPLIED (durable
+        # changelog record) with zero further writes.
+        before = tree_snapshot(self.root)
+        env2 = self.do_apply(self.doc_annot_intent(), digest=digest)
+        self.assert_error(env2, "ALREADY_APPLIED")
+        self.assertEqual(tree_snapshot(self.root), before)
+        records2 = [ln for ln in read(self.default_changelog_path())
+                    .split("\n")[2:] if ln.strip()]
+        self.assertEqual(len(records2), 1)
+
+
 class TestGateOrderMalformedToReview(ApplyFixture):
     def test_malformed_intent_wins_over_everything(self):
         before = tree_snapshot(self.root)

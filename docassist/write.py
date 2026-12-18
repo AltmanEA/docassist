@@ -1303,8 +1303,13 @@ def apply(root: str, corpus: str, intent: dict, digest: str, *, class_map=(),
     over a now-stale base_version), checks op preconditions, detects overlapping
     ops (INCONSISTENT naming both op indices), then performs TWO writes and
     nothing more: ONE atomic replace of the ENTIRE target document (version
-    bumped per D-S3-4/A, metadata rebuilt in canonical field order) followed by
-    an atomic append of ONE changelog record (created when absent, D-S3-1/A).
+    bumped per D-S3-4/A, metadata rebuilt in canonical field order; a
+    replace_annotation op targeting the DOCUMENT element folds its annotation
+    into that same rebuild, so the document keeps ONE metadata line carrying
+    annotation + bumped version + changelog stamp and the record's
+    v{n}->v{n+1} transition is truthful — BLG-sess-docassist-pilot-3) followed
+    by an atomic append of ONE changelog record (created when absent,
+    D-S3-1/A).
     An EXISTING index cache is rebuilt from the post-write scan (D-S3-7/A);
     an absent cache is NEVER created. Any gate failure writes NOTHING anywhere
     and leaves no temp files behind.
@@ -1723,6 +1728,11 @@ def _apply_checked(root: str, corpus: str, intent: dict, digest: str,
                 "malformed and cannot be safely rewritten",
             )
         new_fields.update(parsed_fields)
+    if plan.doc_annotation is not None:
+        # Document-targeted replace_annotation (BLG-sess-docassist-pilot-3):
+        # the annotation edit folds INTO this single canonical rebuild, so
+        # one line carries annotation + version bump + changelog stamp.
+        new_fields["annotation"] = plan.doc_annotation
     new_fields["version"] = version_after
     new_fields["changelog"] = f"applied {intent['intent_id']}"
     ordered = {n: new_fields[n] for n in _DOC_FIELD_ORDER if n in new_fields}
@@ -2179,6 +2189,13 @@ class _EditPlan:
         self.spans_by_op: list[tuple[int, int] | None] = []
         self.elements_field: str = "none"
         self.summary_text: str = ""
+        # BLG-sess-docassist-pilot-3: the annotation of a DOCUMENT-targeted
+        # replace_annotation op, deferred to the D-S3-4/A document-metadata
+        # rebuild so the document keeps EXACTLY ONE metadata line carrying
+        # annotation + bumped version + changelog stamp (a separately
+        # buffered rewrite left a second line the parser never read, while
+        # the record claimed the version transition).
+        self.doc_annotation: str | None = None
 
 
 def _plan_edits(rewriter: "_DocRewriter", scan, intent: dict,
@@ -2193,7 +2210,10 @@ def _plan_edits(rewriter: "_DocRewriter", scan, intent: dict,
     buffer after each use so a second mint never repeats it. The changelog
     elements field lists the RESOLVED ids of every non-positional op in op
     order — mints contribute ``none`` by contract ("comma-joined ids or
-    minted-none").
+    minted-none"). A document-targeted ``replace_annotation`` buffers NO
+    rewrite of its own: its annotation lands on ``doc_annotation`` and folds
+    into the D-S3-4/A document-metadata rebuild (BLG-sess-docassist-pilot-3,
+    see :attr:`_EditPlan.doc_annotation`).
     """
     plan = _EditPlan()
     field_tokens: list[str] = []
@@ -2264,24 +2284,34 @@ def _plan_edits(rewriter: "_DocRewriter", scan, intent: dict,
             rewriter.replace_range(body_start, body_end, flat)
             field_tokens.append(resolved_token)
         elif kind == "replace_annotation":
-            if meta_idx is None:  # pragma: no cover — fixture trees carry one
-                raise _GateError(
-                    "INCONSISTENT",
-                    "Element metadata line missing; annotation replacement needs "
-                    "an existing metadata line",
-                )
-            fields = _parse_metadata_fields(rewriter.lines[meta_idx])
-            if fields is None:  # pragma: no cover — unreachable post-PARSE_ERROR
-                raise _GateError(
-                    "PARSE_ERROR",
-                    f"{rewriter.rel_path} line {meta_idx + 1}: element metadata "
-                    "line is malformed and cannot be safely rewritten",
-                )
-            fields["annotation"] = op["annotation"]
-            ordered = {n: fields[n] for n in _DOC_FIELD_ORDER if n in fields}
-            ordered.update({n: v for n, v in fields.items() if n not in ordered})
-            rewriter.replace_range(meta_idx, meta_idx + 1,
-                                   [_build_metadata_line(ordered)])
+            if element is not None and element.kind == "document":
+                # BLG-sess-docassist-pilot-3: the document's metadata line is
+                # ALREADY rewritten by the D-S3-4/A rebuild below (version
+                # bump + @changelog stamp). Buffering a second rewrite of the
+                # same line serialized TWO metadata lines, and the parser —
+                # first line only — kept seeing the unbumped annotation-edit
+                # line while the record claimed the v{n}->v{n+1} transition.
+                # The annotation therefore rides the rebuild as an override.
+                plan.doc_annotation = op["annotation"]
+            else:
+                if meta_idx is None:  # pragma: no cover — fixture trees carry one
+                    raise _GateError(
+                        "INCONSISTENT",
+                        "Element metadata line missing; annotation replacement needs "
+                        "an existing metadata line",
+                    )
+                fields = _parse_metadata_fields(rewriter.lines[meta_idx])
+                if fields is None:  # pragma: no cover — unreachable post-PARSE_ERROR
+                    raise _GateError(
+                        "PARSE_ERROR",
+                        f"{rewriter.rel_path} line {meta_idx + 1}: element metadata "
+                        "line is malformed and cannot be safely rewritten",
+                    )
+                fields["annotation"] = op["annotation"]
+                ordered = {n: fields[n] for n in _DOC_FIELD_ORDER if n in fields}
+                ordered.update({n: v for n, v in fields.items() if n not in ordered})
+                rewriter.replace_range(meta_idx, meta_idx + 1,
+                                       [_build_metadata_line(ordered)])
             field_tokens.append(resolved_token)
         elif kind == "rename_label":
             level = len(_HEADING_LINE_RE.match(rewriter.lines[h_idx]).group(1))

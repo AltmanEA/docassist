@@ -44,5 +44,6 @@
 - related_subjects: SUBJ-002
 - severity: medium
 - impact: changelog (the commit-audit artifact of record) carries transitions that never occurred; doc-annotation bump semantics undefined — either bump or exempt-and-fix the record
-- status: open
+- status: resolved
+- annotation: resolved 2026-12-18 — operator chose BUMP semantics: doc-targeted replace_annotation folds its annotation into the D-S3-4/A document-metadata rebuild (one metadata line: annotation + @version n+1 + @changelog stamp; record truthful); tests-first TestApplyDocLevelAnnotation in test_apply.py, prose contracts synced (write.py docstrings, docassist/README.md, worker SKILL.md); full suite 718 passed
 - justification_hash: sha256:423654de3a959680317d29f8b698dfc9747b1800a90e466f516620e0b52e170c
