@@ -55,7 +55,8 @@
 - related_subjects: SUBJ-002
 - severity: high
 - impact: docassist's own apply output carries PARSE_ERROR findings with severity error and the minted ids then refuse ID_UNRESOLVED on reads; prepare/apply pass the op silently — write path produces a state its own read path cannot parse (P1 before any live migration); fix direction: omit absent optional fields when rendering, or require them
-- status: open
+- status: resolved
+- annotation: resolved 2026-12-18 — two-sided fix: (1) insert_after's label is now schema-required and blank labels are refused (_REQUIRED_BY_KIND gained label; validate_intent adds a non-blank check for required string fields, so a whitespace label no longer renders an empty heading); (2) the mint/insert_after render site emits ONLY @id when annotation is absent, never '@annotation: ' with an empty value (annotation stays OPTIONAL — absent is the legal annotation-less incremental-corpus state). intent-template gained the insert_after label placeholder so skeletons stay schema-valid. tests-first: TestApplyPositionalKinds 3 cases (no-label→MALFORMED_INTENT zero-writes, blank-label refused, label-only apply renders bare <!-- @id: --> + scan_corpus PARSE_ERROR=0 + minted id resolvable); test_intent 2 violation cases + updated valid case; test_s5 KIND_EXTRA_KEYS table synced; prose contracts synced (write.py render-site comment, docassist/README.md generic required-fields line stays true, worker SKILL.md insert_after row); full suite 729 passed
 - justification_hash: sha256:6148e2285f389f254b6df5ffafc61d2e8650b47de6b9ca5de043f7ef0d0b4f65
 
 ## BLG-sess-docassist-pilot-5

@@ -73,7 +73,11 @@ _OPTIONAL_TEXT_KEYS = frozenset({"body", "annotation", "label"})
 _REQUIRED_BY_KIND = {
     "replace_body": ("body",),
     "replace_annotation": ("annotation",),
-    "insert_after": (),
+    # BLG-sess-docassist-pilot-4: insert_after renders a heading, so a label
+    # is required (an absent one rendered '## ' — a PARSE_ERROR the read path
+    # cannot resolve). Annotation stays optional: an absent one renders no
+    # field at all (the legal annotation-less incremental state).
+    "insert_after": ("label",),
     "delete": (),
     "rename_label": ("label",),
     "mint": ("label", "annotation", "body"),
@@ -236,6 +240,13 @@ def _validate_op(op: Any, index: int) -> list[tuple[str, str]]:
         for key in _REQUIRED_BY_KIND[kind]:
             if key not in op:
                 violations.append((f"{prefix}.{key}", f"required for op kind '{kind}'"))
+            elif isinstance(op[key], str) and not op[key].strip():
+                # BLG-sess-docassist-pilot-4: a required field present but
+                # blank (whitespace-only) still renders empty output (an
+                # empty heading); non-string values stay the type check's job
+                # (already reported by the optional-text loop — never here).
+                violations.append((f"{prefix}.{key}",
+                                   f"must be a non-blank string for op kind '{kind}'"))
 
     # Target shape.
     violations.extend(_target_violations(op, prefix, kind))

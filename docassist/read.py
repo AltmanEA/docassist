@@ -1566,7 +1566,10 @@ _POSITION_KINDS = frozenset({"insert_after", "mint"})
 _TEMPLATE_PLACEHOLDERS: dict[str, tuple[tuple[str, str], ...]] = {
     "replace_body": (("body", "<FILL: new body text>"),),
     "replace_annotation": (("annotation", "<FILL: new annotation>"),),
-    "insert_after": (),
+    # BLG-sess-docassist-pilot-4: insert_after's label is schema-required;
+    # annotation stays optional (absent => no field rendered), so the
+    # skeleton emits no annotation placeholder for it.
+    "insert_after": (("label", "<FILL: new section label>"),),
     "delete": (),
     "rename_label": (("label", "<FILL: new label>"),),
     "mint": (

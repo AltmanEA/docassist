@@ -159,18 +159,18 @@ class TestValidateIntentWellFormed(unittest.TestCase):
         self.assertEqual(validate_intent(intent), [])
 
     def test_valid_insert_after_op_with_ordinal_target_yields_no_violations(self):
-        # AMBIGUOUS: the schema lists insert_after among the six op kinds but
-        # spells out field requirements for the others only; the contractually
-        # safe expectation encoded here is the structural one — the target form
-        # {parent_id, paragraph_ordinal>=0} is valid and body/rationale strings
-        # are accepted (schema marks them optional "?"). No per-op required
-        # field beyond that is asserted for insert_after.
+        # BLG-sess-docassist-pilot-4 (F-009): the schema now REQUIRES a label
+        # on insert_after (it renders a heading; no label => empty heading =>
+        # PARSE_ERROR). The structural target form {parent_id,
+        # paragraph_ordinal>=0} plus label/body/rationale stays valid, and
+        # annotation remains OPTIONAL (absent => no field rendered).
         intent = self.base_intent()
         intent["ops"] = [
             {
                 "op": "insert_after",
                 "target": {"parent_id": HOST_DOC_ID, "paragraph_ordinal": 0},
                 "precondition_hash": GOOD_HASH,
+                "label": "Inserted Section",
                 "body": "Inserted paragraph text.",
                 "rationale": "Insertion keeps surrounding flow coherent.",
                 "annotation_reviewed": False,
@@ -245,6 +245,38 @@ class TestValidateIntentViolations(unittest.TestCase):
         intent = self.base_intent()
         intent["bonus"] = True
         self.message_of(intent, "bonus")
+
+    def test_insert_after_without_label_is_a_violation(self):
+        # BLG-sess-docassist-pilot-4 (F-009): no label => required violation.
+        intent = self.base_intent()
+        intent["ops"] = [
+            {
+                "op": "insert_after",
+                "target": {"parent_id": HOST_DOC_ID, "paragraph_ordinal": 0},
+                "precondition_hash": GOOD_HASH,
+                "body": "Inserted paragraph text.",
+                "rationale": "Insertion without any label.",
+                "annotation_reviewed": False,
+            }
+        ]
+        self.message_of(intent, "ops[0].label")
+
+    def test_insert_after_blank_label_is_a_violation(self):
+        # BLG-sess-docassist-pilot-4 (F-009): a whitespace-only label is
+        # present-but-blank — still renders an empty heading => violation.
+        intent = self.base_intent()
+        intent["ops"] = [
+            {
+                "op": "insert_after",
+                "target": {"parent_id": HOST_DOC_ID, "paragraph_ordinal": 0},
+                "precondition_hash": GOOD_HASH,
+                "label": "  ",
+                "body": "Inserted paragraph text.",
+                "rationale": "Blank label must not pass.",
+                "annotation_reviewed": False,
+            }
+        ]
+        self.message_of(intent, "ops[0].label")
 
     def test_empty_intent_id_is_rejected(self):
         intent = self.base_intent()

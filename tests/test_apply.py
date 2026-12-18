@@ -942,6 +942,90 @@ class TestGateOrderMalformedToReview(ApplyFixture):
         self.assert_failure_hygiene(before, read(self.host_path()), False,
                                     before_names)
 
+    def test_insert_after_without_label_is_malformed_intent_zero_writes(self):
+        # BLG-sess-docassist-pilot-4 (F-009): an insert_after op without a
+        # label renders '## ' (empty heading) — a PARSE_ERROR the read path
+        # cannot resolve. The label is now a required field: prepare/apply
+        # refuse at the schema gate and NOTHING lands on disk.
+        before = tree_snapshot(self.root)
+        before_names = dir_names(os.path.dirname(self.host_path()))
+        bad = self.intent(ops=[{
+            "op": "insert_after",
+            "target": {"parent_id": PARENT_L1_ID, "paragraph_ordinal": 0},
+            "precondition_hash": ref_hash_of(PARENT_L1_ID),
+            "body": "Glossary probe body.",
+            "rationale": "Drill without a label.",
+            "annotation_reviewed": False,
+        }])
+        from docassist.write import apply as apply_fn
+        env = apply_fn(self.root, CORPUS, bad, GOOD_HASH)
+        self.assert_error(env, "MALFORMED_INTENT")
+        self.assertIn("label", env["error"]["message"])
+        self.assert_failure_hygiene(before, read(self.host_path()), False,
+                                    before_names)
+
+    def test_blank_label_is_rejected_for_position_kinds(self):
+        # BLG-sess-docassist-pilot-4 (F-009): a whitespace label passes a
+        # bare isinstance check yet still renders an empty heading; required
+        # text fields must be non-whitespace.
+        for op_kind in ("insert_after", "mint"):
+            with self.subTest(op=op_kind):
+                fields = {"insert_after": {}, "mint": {
+                    "annotation": "A", "body": "B"}}[op_kind]
+                bad = self.intent(ops=[{
+                    "op": op_kind,
+                    "target": {"parent_id": PARENT_L1_ID, "paragraph_ordinal": 0},
+                    "precondition_hash": ref_hash_of(PARENT_L1_ID),
+                    "label": "   ",
+                    "rationale": "Whitespace label.",
+                    "annotation_reviewed": True,
+                    **fields,
+                }])
+                from docassist.write import apply as apply_fn
+                env = apply_fn(self.root, CORPUS, bad, GOOD_HASH)
+                self.assert_error(env, "MALFORMED_INTENT")
+
+    def test_insert_after_without_annotation_omits_the_field(self):
+        # BLG-sess-docassist-pilot-4 (F-009): annotation stays OPTIONAL on
+        # insert_after; when absent the minted metadata line must carry only
+        # @id (the legal annotation-less state of an incremental corpus),
+        # never an empty '@annotation:' — which parsed as PARSE_ERROR severity
+        # error and made the new id refuse ID_UNRESOLVED on reads.
+        intent = self.intent(ops=[{
+            "op": "insert_after",
+            "target": {"parent_id": PARENT_L1_ID, "paragraph_ordinal": 0},
+            "precondition_hash": ref_hash_of(PARENT_L1_ID),
+            "label": "Annotation-less Section",
+            "body": "Body of the annotation-less part.",
+            "rationale": "Incremental insertion; annotation lands later.",
+            "annotation_reviewed": False,
+        }])
+        env = self.do_apply(intent)
+        self.assert_applied_shape(env)
+        lines = read(self.host_path()).splitlines()
+        anchor = lines.index(
+            f"<!-- @id: {PARENT_L1_ID} | @annotation: first section -->")
+        self.assertEqual(lines[anchor + 1], "## Annotation-less Section")
+        # The exact contract: @id ONLY — no dangling '@annotation:'.
+        self.assertEqual(lines[anchor + 2], f"<!-- @id: {MINTED_TEST_ID} -->")
+        # Whole-corpus audit: the minted id is readable and parse-clean; the
+        # only new advisory on it is MISSING_ANNOTATION (by design).
+        from docassist.read import scan_corpus
+        scan = scan_corpus(self.root, CORPUS)
+        parse_errors = [f for rel, res in scan.documents
+                        for f in res.findings if f.code == "PARSE_ERROR"]
+        self.assertEqual(parse_errors, [],
+                         f"PARSE_ERROR must be zero: {parse_errors}")
+        self.assertIn(MINTED_TEST_ID, scan.by_id)
+        minted_findings = [f for rel, res in scan.documents
+                           for f in res.findings
+                           if f.element_id == MINTED_TEST_ID]
+        self.assertTrue(minted_findings
+                        and all(f.code == "MISSING_ANNOTATION"
+                                for f in minted_findings),
+                        f"expected MISSING_ANNOTATION only: "
+                        f"{[(f.code, f.element_id) for f in minted_findings]}")
+
     def test_annotation_unreviewed_beats_corpus_gates_on_missing_root(self):
         from docassist.write import apply as apply_fn
         intent = self.intent(ops=[{

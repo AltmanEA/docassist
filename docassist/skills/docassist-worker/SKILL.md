@@ -106,7 +106,7 @@ Op kinds and their required fields (each op also carries
 | `replace_annotation` | `{"element_id": "E-..."}` | `annotation` | sets `annotation_reviewed: true` obligation; targeting the DOCUMENT's own `@id` is legal — the annotation folds into the single document metadata line, which apply rewrites with the bumped `@version` and `@changelog` stamp (one line, truthful record) |
 | `rename_label` | `{"element_id": "E-..."}` | `label` | annotation-review obligation |
 | `delete` | `{"element_id": "E-..."}` | — | removes the element |
-| `insert_after` | `{"parent_id": "E-.../D-..."}` | — | new element after a sibling |
+| `insert_after` | `{"parent_id": "E-.../D-..."}` | `label` (annotation optional) | new element after a sibling; the label renders the heading, so it is required (blank refused); an absent annotation renders no `@annotation` field (legal annotation-less state) — never an empty value |
 | `mint` | `{"parent_id": "..."}` | `label`, `annotation`, `body` | new element + fresh id |
 | `create_document` | `{}` | `body` | creates ONE new document; the intent is single-op and carries the create-only top-level keys `path` (relative `.md` under root) and `title`, and NO `summary` |
 

@@ -2265,9 +2265,15 @@ def _plan_edits(rewriter: "_DocRewriter", scan, intent: dict,
             span = rewriter.locate_by_line(heading_idx)
             paras = _paragraph_ranges(rewriter.lines, span[0] + 1, span[1])
             anchor_idx = _insert_anchor(rewriter.lines, span, paras, ordinal)
-            block = [f"## {op.get('label', '')}",
-                     f"<!-- @id: {new_id} | @annotation: "
-                     f"{op.get('annotation', '')} -->"]
+            block = [f"## {op['label']}"]
+            # BLG-sess-docassist-pilot-4: an absent annotation renders NO
+            # field (bare '@id' line — the legal annotation-less state),
+            # never '@annotation: ' with an empty value (a PARSE_ERROR the
+            # read path cannot resolve). label is schema-required now.
+            meta_fields = [f"@id: {new_id}"]
+            if op.get("annotation"):
+                meta_fields.append(f"@annotation: {op['annotation']}")
+            block.append("<!-- " + " | ".join(meta_fields) + " -->")
             body_paras = _split_paragraphs(op.get("body", ""))
             if body_paras:
                 # Canonical block shape: heading, metadata line, blank, then

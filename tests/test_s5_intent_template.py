@@ -78,7 +78,8 @@ RPT_RE = r"^RPT-[0-9A-HJ-KM-NP-TV-Z]{10}$"
 KIND_EXTRA_KEYS = {
     "replace_body": ["body"],
     "replace_annotation": ["annotation"],
-    "insert_after": [],
+    # BLG-sess-docassist-pilot-4: insert_after gained a required label.
+    "insert_after": ["label"],
     "delete": [],
     "rename_label": ["label"],
     "mint": ["label", "annotation", "body"],
