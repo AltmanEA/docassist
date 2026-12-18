@@ -33,7 +33,7 @@ from .topology import split_document, merge_documents
 from .tree import Element, Finding, ParseResult, parse_document
 from .write import apply, prepare
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = [
     "__version__",
