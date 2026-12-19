@@ -368,10 +368,11 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
     Steps in order: schema validation → OUT_OF_CORPUS → S3c integrity gate
     (shared read-side helper; the fix arm may pass a healed intent through as
     an ordinary report — base_version is NOT checked on that branch, the
-    document already moved on; the arm activates ONLY for in-process calls,
-    ``changelog is None``: the CLI's explicit resolved changelog keeps prepare
-    on the plain integrity refusal there) → INDEX_STALE cache gate → doc
-    resolution
+    document already moved on; the arm activates for every caller that passes
+    no changelog (``changelog is None``) — in-process calls AND the default
+    CLI flow; an explicit changelog path, e.g. the CLI ``--changelog`` flag,
+    keeps prepare on the plain integrity refusal there) → INDEX_STALE cache
+    gate → doc resolution
     (PARSE_ERROR of the target file first) → base_version check → per-op
     target resolution + precondition re-check + review check → report assembly
     with the target-document-only audit plus UNCOMMITTED_DRIFT advisories.
@@ -437,20 +438,19 @@ def prepare(root: str, corpus: str, intent: dict, *, class_map=(),
     # THIS very intent meets every fix-arm condition (post-apply stamp naming
     # it + missing record + fresh op hashes), prepare answers the ordinary
     # ok=true report instead of INCONSISTENT; anything else refuses normally.
-    # The fix arm activates ONLY for in-process callers (``changelog is None``):
-    # the CLI always resolves an EXPLICIT changelog path (cli.py defaults it),
-    # and there prepare must refuse with the integrity envelope — the crash
-    # recovery flows through ``apply``'s own fix branch instead (target-task
-    # §CLI: "prepare exits 1 INCONSISTENT" over a broken tree).
+    # The fix arm activates whenever ``changelog is None``: the default CLI
+    # flow included (cli.py passes ``--changelog`` through verbatim, so an
+    # absent flag arrives as None), while an explicit ``--changelog PATH``
+    # keeps the strict refusal; apply's own fix branch is unchanged.
     integrity = _check_integrity(root, corpus, scan, changelog=cl_path)
     heal_mode = False
     if integrity is not None:
         # Slice S6 (W2): the CREATE heal arm is the twin of the element fix
-        # arm below — same in-process-only precedent (``changelog is None``),
-        # asked ONLY when the shared integrity gate armed. The canonical
-        # create layout stamps ADJACENT under the H1, so the scan sees the
-        # stamp exactly like every element crash: no second, gate-blind ask
-        # is needed (or wanted).
+        # arm below — same no-changelog precedent (``changelog is None``; the
+        # default CLI flow included), asked ONLY when the shared integrity
+        # gate armed. The canonical create layout stamps ADJACENT under the H1,
+        # so the scan sees the stamp exactly like every element crash: no
+        # second, gate-blind ask is needed (or wanted).
         if changelog is None:
             healed_env = (_prepare_create_fix_arm_env(root, corpus, intent, cl_path)
                           if _is_create(intent)
@@ -887,7 +887,7 @@ def _prepare_create_fix_arm_env(root: str, corpus: str, intent: dict,
     None when this is simply not a create-crash candidate.
 
     The create twin of :func:`_prepare_fix_arm_env` (element precedent kept:
-    in-process callers only). Conditions are the four of
+    callers that pass no changelog only). Conditions are the four of
     :func:`_create_heal_verdict` (the per-op resolve loop never runs — the
     create target is ``{}``). DOC_ID_TAKEN/PATH_OCCUPIED are SKIPPED here:
     the document legitimately exists on this branch. base_version stays

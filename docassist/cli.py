@@ -65,7 +65,12 @@ JSON or not a JSON object yields the ``MALFORMED_INTENT`` envelope with exit
 1; missing/bogus required flags stay argparse usage errors (exit 2). The
 optional ``--changelog PATH`` names the exempt per-corpus document of
 D-S3-1/A (default ``<root>/CHANGELOGS/<corpus>.md``); S3a accepts it without
-acting on it. ``prepare`` writes NOTHING anywhere.
+acting on it. Absence also matters on an integrity-broken tree: over a crash
+state interrupted mid-apply, default prepare (no flag) of the very stamped
+intent returns the healed ok=true report — the recovery line "re-apply the
+same intent" works end-to-end via the CLI — while an explicit
+``--changelog PATH`` keeps the plain ``INCONSISTENT`` refusal. ``prepare``
+writes NOTHING anywhere.
 
 Slice S5 subcommand: ``intent-template`` emits the ready element-intent
 skeleton for ONE op (writer-axis W1): ``--op`` rides argparse choices over
@@ -723,7 +728,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--changelog", default=None, metavar="PATH",
         help=(
             "Exempt per-corpus changelog document (D-S3-1/A); defaults to "
-            "<root>/CHANGELOGS/<corpus>.md. S3a accepts it without acting."
+            "<root>/CHANGELOGS/<corpus>.md. S3a accepts it without acting. "
+            "Absent: a healable crash tree lets prepare answer its healed "
+            "report; present: the integrity check stays strict."
         ),
     )
     _add_s1c_flags(prepare_p)
@@ -940,6 +947,14 @@ def _prepare_envelope(args: argparse.Namespace) -> dict:
     (exit 1 via the shared code path). Missing/bogus FLAGS stay argparse
     errors (exit 2) — argparse only ever sees well-formed invocations here.
 
+    ``--changelog`` rides through VERBATIM (no default pre-resolution): when
+    absent, write.prepare resolves the same ``<root>/CHANGELOGS/<corpus>.md``
+    default itself AND its crash heal arm arms — over a healable tree whose
+    history was interrupted mid-apply, prepare of exactly the stamped intent
+    returns the ordinary ok=true healed report instead of INCONSISTENT. An
+    explicit ``--changelog PATH`` is passed on as-is and keeps the plain
+    strict integrity refusal (operator-specified history stays checked).
+
     The class-map/corpus-root kwargs keep the read-operation convention
     (repository defaults when no ``--class-map`` was passed); they never reach
     S3a's audit scope, which is bound to the target document alone.
@@ -951,11 +966,9 @@ def _prepare_envelope(args: argparse.Namespace) -> dict:
     if isinstance(payload, dict) and payload.get("__cli_error__"):
         return payload["__cli_error__"]
 
-    changelog = args.changelog if args.changelog is not None \
-        else os.path.join(args.root, "CHANGELOGS", f"{args.corpus}.md")
     return prepare(args.root, args.corpus, payload,
                    class_map=args.class_map or (), corpus_roots=args.corpus_root or (),
-                   changelog=changelog)
+                   changelog=args.changelog)
 
 
 def _load_intent_file(args: argparse.Namespace):

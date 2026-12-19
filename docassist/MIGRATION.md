@@ -118,13 +118,20 @@ defects:
 `resolve` walks `@replaces` chains for any identifier retired by a split or
 merge during Phase 1.
 
-> **F-010 (BLG-sess-docassist-pilot-5, open, medium)**: a tree interrupted
-> mid-apply can carry `@changelog: applied …` stamps without their records —
-> reads then answer `INCONSISTENT`. The CLI `prepare` refuses such a tree; the
-> changelog-completed heal arm arms only in-process (`changelog is None`), so
-> there is NO CLI recovery path. If audit shows this state on staging, do not
-> retry `prepare` — restore the staging copy from the Phase-2 mint snapshot
-> and escalate (staging-only hazard; never hand-edit stamps).
+> **F-010 (BLG-sess-docassist-pilot-5, resolved 2026-12-19)**: a tree
+> interrupted mid-apply can carry `@changelog: applied …` stamps without
+> their records — reads then answer `INCONSISTENT`. The CLI recovery path
+> is executable end-to-end: re-run `docassist prepare` on the SAME intent
+> (op precondition hashes recomputed from the current post-apply bytes)
+> through the DEFAULT flow — no `--changelog` flag — and the heal arm
+> answers the ordinary `ok=true` report; `docassist apply` with that
+> digest completes the missing record (`applied.fix ==
+> "changelog-completed"`) without rewriting the document. An explicit
+> `--changelog PATH` keeps the strict `INCONSISTENT` refusal (the
+> operator-specified history stays a consistency check); a different
+> (foreign) intent refuses too. Never hand-edit stamps or the changelog;
+> if the crash state is not this intent's own stamp, restore the staging
+> copy from the Phase-2 mint snapshot and escalate (staging-only hazard).
 
 ### Phase 4 — polygon validation (concept §11)
 

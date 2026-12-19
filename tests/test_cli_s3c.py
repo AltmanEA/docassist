@@ -281,26 +281,18 @@ class TestCrashRecoveryE2E(CliS3cFixture):
         self.assertFalse(env["ok"])
         self.assertEqual(env["error"]["code"], "INCONSISTENT")
 
-        # 4. Fix: re-apply the SAME intent with the digest apply recomputes
-        #    over the CURRENT tree. The CLI prepare cannot mint it here: on the
-        #    BROKEN tree the integrity gate outranks prepare's own report
-        #    assembly (prepare exits 1 INCONSISTENT), so the fix digest goes
-        #    through the in-process formulation mirroring write.apply's own
-        #    gate-7 recomputation instead.
-        # AMBIGUOUS: the contract says "re-apply of the SAME intent+digest" but
-        # also "digest recomputed from CURRENT state"; encoded as op hashes
-        # re-minted from post-crash bytes + a gate-7-form digest computed
-        # in-process (verified equal to prepare's projected-preimage form on
-        # healthy trees). A different digest derivation fails steps 5/7 by design.
+        # 4. Fix: re-apply the SAME intent with the digest the DEFAULT CLI
+        #    prepare mints over the CURRENT tree (the heal arm answers the
+        #    ordinary ok=true report here; base_version is not consulted).
         healed = self.heal_intent_for(post_bytes, "cli-s3c-intent")
         fix_path = self.write_intent(healed)
-        fix_digest = self.current_tree_digest(healed)
-
-        #    The pre-check documents WHY the CLI prepare cannot mint it.
-        blocked = self.run_prepare(healed)
-        self.assertEqual(blocked.returncode, 1)
-        self.assertEqual(json.loads(blocked.stdout)["error"]["code"],
-                         "INCONSISTENT")
+        proc_fix_prep = self.run_prepare(healed)
+        self.assertEqual(proc_fix_prep.returncode, 0,
+                         msg=f"{proc_fix_prep.stderr}\n{proc_fix_prep.stdout}")
+        env_prep = json.loads(proc_fix_prep.stdout)
+        self.assertTrue(env_prep["ok"], proc_fix_prep.stdout)
+        self.assertEqual(env_prep["report"]["status"], "prepared")
+        fix_digest = env_prep["report"]["intent_digest"]
 
         # 5. The fix apply completes: exit 0, status applied, fix marker.
         proc_fix = self.run_apply(fix_digest, intent_path=fix_path)
@@ -332,32 +324,6 @@ class TestCrashRecoveryE2E(CliS3cFixture):
         env_again = json.loads(proc_again.stdout)
         self.assertFalse(env_again["ok"])
         self.assertEqual(env_again["error"]["code"], "ALREADY_APPLIED")
-
-    def current_tree_digest(self, intent_payload: dict) -> str:
-        """Digest apply recomputes over the live tree (gate-7 formulation):
-        prepare-style projection is unavailable via the CLI on a broken tree,
-        so mirror write.apply's own recomputation in-process (stdlib only)."""
-        from docassist.intent import intent_digest
-        from docassist.read import scan_corpus
-        from docassist.write import _parse_s1c_args, _resolve_target_in_scan
-
-        mapping, foreign_or_error = _parse_s1c_args((), ())
-        scan = scan_corpus(self.root, CORPUS)
-        preimages = []
-        for op in intent_payload["ops"]:
-            target = op["target"]
-            identifier = target.get("element_id") or target.get("parent_id")
-            element, _owner = _resolve_target_in_scan(scan, identifier)
-            if "element_id" in target:
-                preimages.append({"element_id": element.id,
-                                  "hash": op["precondition_hash"]})
-            else:
-                preimages.append({
-                    "parent_id": element.id,
-                    "paragraph_ordinal": target["paragraph_ordinal"],
-                    "hash": op["precondition_hash"],
-                })
-        return intent_digest(intent_payload, preimages)
 
 
 @unittest.skipUnless(HAS_GIT, "git executable not available")

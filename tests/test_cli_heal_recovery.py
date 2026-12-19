@@ -1,0 +1,358 @@
+"""End-to-end CLI tests for the F-010 crash-recovery path of ``prepare``.
+
+Contract under test (target-task.md §Goal / §Acceptance criteria):
+
+- The INCONSISTENT envelope's own recovery line ("re-apply the same intent")
+  is executable through the CLI ALONE. A tree interrupted mid-apply carries
+  ``@changelog: applied <intent-id>`` stamps whose changelog records are
+  missing; reads then answer ``INCONSISTENT``.
+
+1. HEAL via the DEFAULT prepare flow (no ``--changelog`` flag): over a crash
+   tree (real apply subprocess lands stamp+record, then the changelog file is
+   deleted) + ``prepare`` of the SAME stamped intent (same ``intent_id``,
+   same doc, op ``precondition_hash`` recomputed from the CURRENT post-apply
+   bytes) -> exit 0, envelope ok=true, ``report.status == "prepared"``,
+   ``report.intent_digest`` present (64-hex); prepare writes NOTHING. The
+   subprocess-obtained digest then drives the default ``docassist apply``
+   to completion: exit 0, ``report.status == "applied"``,
+   ``applied.fix == "changelog-completed"``, document bytes unchanged by the
+   completion, exactly ONE non-empty record line in the recreated changelog
+   naming the intent id, and a following ``list --audit`` exits 0 with no
+   INCONSISTENT entry anywhere. Healthy-tree guard: on an UNCRASHED tree a
+   normal prepare still exits 0 ok=true (the heal arm never fires there).
+
+2. EXPLICIT ``--changelog PATH`` keeps the strict refusal: same crash tree +
+   the same stamped intent, but ``prepare`` carries ``--changelog`` pointing
+   at the SAME default location (only the flag's presence differs) -> exit 1,
+   ok=false, ``error.code == "INCONSISTENT"``, ``audit == []`` and the tree
+   snapshot stays byte-identical (a refusal writes nothing).
+
+3. FOREIGN intent refuses too: crash tree + DEFAULT-flow ``prepare`` of a
+   DIFFERENT intent id (different ``intent_id``, otherwise schema-valid,
+   targeting the same doc) -> exit 1, ``error.code == "INCONSISTENT"``, tree
+   untouched — only the very stamped-and-lost intent may pass the heal arm.
+
+Fixtures mirror tests/test_cli_s3c.py: ids via mk_id (distinct salts;
+fail-fast pairwise-uniqueness assert over ALL constants of this module),
+deterministic tempfile trees, every CLI invocation a real
+``python3 -m docassist …`` subprocess; digests come from REAL runs, never
+hardcoded. Pre-fix expectation: case 1 FAILS (cli.py pre-resolves the default
+changelog path so the heal arm never arms via the CLI — the defect), cases
+2/3 may already PASS (non-regression guards).
+"""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from docassist.metadata import ID_RE
+
+
+def mk_id(prefix: str, salt: int) -> str:
+    """Deterministic, alphabet-checked D1-A token: prefix + 10 valid chars."""
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # excludes I, L, O, U
+    body = "".join(alphabet[(salt * (i + 3) + i * 11) % len(alphabet)] for i in range(10))
+    token = prefix + body
+    assert ID_RE.match(token), f"fixture id generation broke: {token!r}"
+    return token
+
+
+# -- Fixture identifiers -------------------------------------------------------
+
+HOST_DOC_ID = mk_id("D-", 4)        # the stamped host document
+PARENT_L1_ID = mk_id("E-", 14)      # replace_body target inside HOST_DOC
+SECOND_L1_ID = mk_id("E-", 7)       # untouched neighbour section
+
+_ALL_FIXTURE_IDS = (HOST_DOC_ID, PARENT_L1_ID, SECOND_L1_ID)
+assert len(_ALL_FIXTURE_IDS) == len(set(_ALL_FIXTURE_IDS)), \
+    f"fixture id collision among {sorted(_ALL_FIXTURE_IDS)}"
+
+CORPUS = "project-spec"
+
+STAMPED_INTENT_ID = "f010-cli-heal-intent"     # stamped AND lost on the crash tree
+FOREIGN_INTENT_ID = "f010-foreign-not-stamped"  # never stamped anywhere
+
+DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+
+HOST_DOC = f"""# Host Doc
+<!-- @id: {HOST_DOC_ID} | @annotation: host annot -->
+
+Intro paragraph.
+
+## Section One
+<!-- @id: {PARENT_L1_ID} | @annotation: first section -->
+
+Body of section one.
+
+## Section Two
+<!-- @id: {SECOND_L1_ID} | @annotation: second section -->
+
+Second body text without any identifier tokens.
+"""
+
+
+def write(path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def read(path: str) -> str:
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def run_cli(*args: str) -> subprocess.CompletedProcess:
+    """Invoke ``python3 -m docassist …`` from the worktree (package location)."""
+    worktree = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return subprocess.run(
+        [sys.executable, "-m", "docassist", *args],
+        cwd=worktree,
+        capture_output=True,
+        text=True,
+    )
+
+
+def tree_snapshot(root: str) -> list[tuple[str, str]]:
+    entries: list[tuple[str, str]] = []
+    if not os.path.isdir(root):
+        return entries
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            with open(full, "rb") as fh:
+                digest = hashlib.sha256(fh.read()).hexdigest()
+            entries.append((rel, digest))
+    entries.sort()
+    return entries
+
+
+class CliHealRecoveryFixture(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = os.path.join(self._tmp.name, "corpus")
+        os.makedirs(self.root, exist_ok=True)
+        write(os.path.join(self.root, "docs", "host.md"), HOST_DOC)
+        self.intent_path = os.path.join(self._tmp.name, "intent.json")
+        self.host_rel = "docs/host.md"
+        self.changelog_rel = os.path.join("CHANGELOGS", f"{CORPUS}.md")
+
+    # -- helpers ------------------------------------------------------------
+
+    def host_path(self) -> str:
+        return os.path.join(self.root, *self.host_rel.split("/"))
+
+    def changelog_path(self) -> str:
+        return os.path.join(self.root, *self.changelog_rel.split("/"))
+
+    def canonical_hash(self, element_id: str, text: str = None) -> str:
+        from docassist.intent import subtree_hash
+        from docassist.read import _iter_elements
+        from docassist.tree import parse_document
+
+        result = parse_document(text or HOST_DOC, path=self.host_rel)
+        for el in _iter_elements(result.document):
+            if el.id == element_id:
+                return subtree_hash(el)
+        raise AssertionError(f"element {element_id} absent from the fixture tree")
+
+    def base_intent(self, **overrides) -> dict:
+        payload = {
+            "intent_id": STAMPED_INTENT_ID,
+            "corpus": CORPUS,
+            "doc_id": HOST_DOC_ID,
+            "base_version": "0",
+            "summary": "Rewrite the Section One body via the CLI.",
+            "ops": [
+                {
+                    "op": "replace_body",
+                    "target": {"element_id": PARENT_L1_ID},
+                    "precondition_hash": self.canonical_hash(PARENT_L1_ID),
+                    "body": "Fully rewritten body landed through the CLI.",
+                    "rationale": "Section text went stale.",
+                    "annotation_reviewed": False,
+                }
+            ],
+        }
+        payload.update(overrides)
+        return payload
+
+    def write_intent(self, payload) -> str:
+        with open(self.intent_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        return self.intent_path
+
+    def run_prepare(self, intent_payload=None, extra: tuple = ()) -> subprocess.CompletedProcess:
+        path = self.intent_path if intent_payload is None \
+            else self.write_intent(intent_payload)
+        return run_cli("prepare", "--root", self.root, "--corpus", CORPUS,
+                       "--intent", path, *extra)
+
+    def run_apply(self, digest: str, intent_path: str = None) -> subprocess.CompletedProcess:
+        return run_cli("apply", "--root", self.root, "--corpus", CORPUS,
+                       "--intent", intent_path or self.intent_path,
+                       "--digest", digest)
+
+    def fresh_digest(self, intent_payload) -> str:
+        """Digest through a REAL prepare subprocess run against this tree."""
+        proc = self.run_prepare(intent_payload)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        env = json.loads(proc.stdout)
+        self.assertTrue(env["ok"], proc.stdout)
+        return env["report"]["intent_digest"]
+
+    def heal_intent_for(self, post_bytes: str, intent_id: str) -> dict:
+        """The fix-path intent: same identity/ops as the original, op hash
+        recomputed from the CURRENT (post-first-apply) bytes."""
+        healed = self.base_intent(intent_id=intent_id)
+        healed["ops"][0]["precondition_hash"] = self.canonical_hash(
+            PARENT_L1_ID, post_bytes)
+        return healed
+
+    def stamp_and_break_history(self, intent_id: str = STAMPED_INTENT_ID) -> str:
+        """Real apply (record lands), then DELETE the changelog: the rename
+        window closed mid-crash. Returns the post-apply document bytes."""
+        intent = self.base_intent(intent_id=intent_id)
+        digest = self.fresh_digest(intent)
+        path = self.write_intent(intent)
+        proc = self.run_apply(digest, intent_path=path)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        post_bytes = read(self.host_path())
+        self.assertIn("@version: 1", post_bytes.splitlines()[1])
+        os.remove(self.changelog_path())
+        return post_bytes
+
+
+# ===========================================================================
+# 1. Heal via the DEFAULT CLI flow — end-to-end recovery through CLI alone
+# ===========================================================================
+
+class TestPrepareHealViaDefaultCli(CliHealRecoveryFixture):
+    """Criteria 1 (+ healthy-tree guard): the default prepare mints the healed
+    report/digest over a crash tree, and apply completes the missing record."""
+
+    def test_default_prepare_heals_crash_tree_and_apply_completes_the_record(self):
+        # Crash setup: a REAL apply subprocess lands stamp+record, then the
+        # changelog file vanishes (mid-rename crash).
+        post_bytes = self.stamp_and_break_history(STAMPED_INTENT_ID)
+
+        # Sanity: reads refuse INCONSISTENT over the broken tree (exit 1).
+        read_proc = run_cli("list", "--root", self.root, "--corpus", CORPUS)
+        self.assertEqual(read_proc.returncode, 1, msg=read_proc.stderr)
+        self.assertEqual(json.loads(read_proc.stdout)["error"]["code"],
+                         "INCONSISTENT")
+
+        # THE FIX under test: prepare of THIS very stamped intent through the
+        # DEFAULT flow (no --changelog) answers the ordinary ok=true report.
+        before = tree_snapshot(self.root)
+        healed = self.heal_intent_for(post_bytes, STAMPED_INTENT_ID)
+        proc = self.run_prepare(healed)
+        self.assertEqual(proc.returncode, 0, msg=f"{proc.stderr}\n{proc.stdout}")
+        env = json.loads(proc.stdout)
+        self.assertTrue(env["ok"], proc.stdout)
+        self.assertEqual(env["report"]["status"], "prepared")
+        fix_digest = env["report"]["intent_digest"]
+        self.assertRegex(fix_digest, DIGEST_RE)
+        # Prepare NEVER writes anything (read-only contract holds here too).
+        self.assertEqual(tree_snapshot(self.root), before)
+
+        # End-to-end proof with the SUBPROCESS-obtained digest: the default
+        # apply (no --changelog) completes the missing record.
+        fix_path = self.write_intent(healed)
+        proc_apply = self.run_apply(fix_digest, intent_path=fix_path)
+        self.assertEqual(proc_apply.returncode, 0, msg=proc_apply.stderr)
+        env_apply = json.loads(proc_apply.stdout)
+        self.assertTrue(env_apply["ok"])
+        self.assertEqual(env_apply["report"]["status"], "applied")
+        self.assertEqual(env_apply["applied"]["fix"], "changelog-completed")
+        # Document bytes unchanged by the completion (no rewrite, no bump).
+        self.assertEqual(read(self.host_path()), post_bytes)
+        # Exactly ONE non-empty record line in the RECREATED changelog,
+        # mentioning the intent id.
+        self.assertTrue(os.path.exists(self.changelog_path()))
+        records = [line for line in read(self.changelog_path())
+                   .split("\n")[2:] if line.strip()]
+        self.assertEqual(len(records), 1, read(self.changelog_path()))
+        self.assertIn(f"intent {STAMPED_INTENT_ID} ", records[0])
+        # A following read exits 0 and its --audit carries no INCONSISTENT.
+        proc_after = run_cli("list", "--root", self.root, "--corpus", CORPUS,
+                             "--audit")
+        self.assertEqual(proc_after.returncode, 0, msg=proc_after.stderr)
+        env_after = json.loads(proc_after.stdout)
+        self.assertTrue(env_after["ok"])
+        self.assertNotIn("INCONSISTENT",
+                         [e["code"] for e in env_after["audit"]])
+
+    def test_healthy_tree_normal_prepare_still_exits_zero(self):
+        # Refusal-before-crash invariant (guard): the heal arm must NEVER fire
+        # on a consistent tree — a normal prepare there keeps succeeding as
+        # before, with the ordinary version-bump report shape.
+        intent = self.base_intent()
+        before = tree_snapshot(self.root)
+        proc = self.run_prepare(intent)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        env = json.loads(proc.stdout)
+        self.assertTrue(env["ok"], proc.stdout)
+        self.assertEqual(env["report"]["status"], "prepared")
+        self.assertEqual(env["report"]["doc_version_before"], "0")
+        self.assertEqual(env["report"]["doc_version_after"], "1")
+        self.assertRegex(env["report"]["intent_digest"], DIGEST_RE)
+        self.assertEqual(tree_snapshot(self.root), before)
+
+
+# ===========================================================================
+# 2. Explicit --changelog keeps the strict INCONSISTENT refusal
+# ===========================================================================
+
+class TestExplicitChangelogKeepsStrictRefusal(CliHealRecoveryFixture):
+    """Criterion 3: only the FLAG's presence differs from the default flow —
+    an operator-specified changelog keeps prepare on the strict gate."""
+
+    def test_explicit_changelog_flag_over_crash_tree_stays_inconsistent(self):
+        self.stamp_and_break_history(STAMPED_INTENT_ID)
+        healed = self.heal_intent_for(
+            read(self.host_path()), STAMPED_INTENT_ID)
+        before = tree_snapshot(self.root)
+        proc = self.run_prepare(
+            healed,
+            extra=("--changelog", self.changelog_path()))
+        self.assertEqual(proc.returncode, 1)
+        env = json.loads(proc.stdout)
+        self.assertFalse(env["ok"])
+        self.assertEqual(env["error"]["code"], "INCONSISTENT")
+        self.assertEqual(env["audit"], [])
+        # The refusal writes NOTHING: byte-identical tree afterwards.
+        self.assertEqual(tree_snapshot(self.root), before)
+
+
+# ===========================================================================
+# 3. Foreign intent refuses even on the default flow
+# ===========================================================================
+
+class TestForeignIntentStillRefuses(CliHealRecoveryFixture):
+    """Criterion 4: only THIS very stamped-and-lost intent may pass the heal
+    arm; any other intent keeps the plain integrity refusal."""
+
+    def test_foreign_intent_over_crash_tree_default_flow_refuses(self):
+        self.stamp_and_break_history(STAMPED_INTENT_ID)
+        foreign = self.base_intent(intent_id=FOREIGN_INTENT_ID)
+        before = tree_snapshot(self.root)
+        proc = self.run_prepare(foreign)
+        self.assertEqual(proc.returncode, 1)
+        env = json.loads(proc.stdout)
+        self.assertFalse(env["ok"])
+        self.assertEqual(env["error"]["code"], "INCONSISTENT")
+        self.assertEqual(env["audit"], [])
+        self.assertEqual(tree_snapshot(self.root), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

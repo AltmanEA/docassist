@@ -199,7 +199,11 @@ intent+digest detects exactly this state and HEALS it instead of refusing:
 the document rewrite and version bump are skipped, ONLY the missing
 changelog record is appended (`applied.fix == "changelog-completed"`, base
 version deliberately unchecked because the document already moved on), and
-`changed_paths` lists just the changelog. Recovery is idempotent by design —
+`changed_paths` lists just the changelog. The fix digest comes from the CLI
+itself: `docassist prepare` of the same intent (op hashes recomputed from the
+post-crash bytes) WITHOUT `--changelog` answers the healed ok=true report on
+this tree; an explicit `--changelog PATH` keeps the strict `INCONSISTENT`
+refusal. Recovery is idempotent by design —
 no manual reconciliation is ever needed.
 
 ## Move manifest: cross-corpus move and its changed_paths convention

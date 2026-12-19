@@ -218,7 +218,7 @@ with weakened arguments; surface the refusal to the operator.
 | `PATH_INVALID` | `create_document` target path malformed (absolute, `..`, no `.md`, …) | use a relative markdown path under the corpus root, retry the template |
 | `PATH_OCCUPIED` | a file appeared at the create path since the intent was authored | pick a different path or remove the competitor, re-run template + prepare |
 | `DOC_ID_TAKEN` | the create intent's `doc_id` is already owned in the corpus | re-run `intent-template --op create_document` (mints a fresh id), re-prepare |
-| `INCONSISTENT` | integrity gate: stamped intent has no record anywhere in the changelog — or apply-path overlap: two ops actually touch the same lines (per-op touch spans, not subtree spans; parent+descendant edits coexist) | escalate; do not force — rebuild the intent only for a genuine same-lines conflict |
+| `INCONSISTENT` | integrity gate: stamped intent has no record anywhere in the changelog — or apply-path overlap: two ops actually touch the same lines (per-op touch spans, not subtree spans; parent+descendant edits coexist) | stamped-intent crash: re-run default `prepare` (NO `--changelog`) on the same intent with op hashes recomputed from current bytes — the heal arm answers the ok=true report, then `apply` its digest completes the record (`fix: changelog-completed`); for a genuine same-lines conflict rebuild the intent; never hand-edit stamps or the changelog |
 | `INDEX_STALE` | cache diverged from files | run `reindex`, retry the read |
 | `OUT_OF_CORPUS` / cross-corpus | id resolves outside the corpus | fix `--corpus-root` map or the reference |
 | `MALFORMED_INTENT` | intent fails schema | read the violation path in the message, fix |
