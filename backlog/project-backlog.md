@@ -4,7 +4,8 @@
 - related_subjects: SUBJ-002, SUBJ-008
 - severity: medium
 - impact: расхождение prose-контракта с кодом = дефект документации
-- status: open
+- status: resolved
+- annotation: resolved 2026-12-19 — prose-contract gap closed: host Documentation Worker skill (.agents/skills/documentation/SKILL.md, council-dev, v3.0.2→3.1.0) дополнен секцией «Docassist write path (operator disposition (a), AGENTS.md §2)» — выбор маршрута (prepare/apply vs прямые правки), карточный гейт ≤30 ops + санкционирование op kinds на пачку, annotation obligations, corpus-changelog = implementation artifact не manifest, инварианты без изменений; текст синхронизирован с фактическим поведением CLI 0.1.3 (prepare --intent / apply --intent --digest, верифицировано e2e 2026-12-19); операторское approve карты в чате 2026-12-19
 - justification_hash: sha256:0bea96c428d9df596a821fb0f05a3685cb5d95b8ea654c162c3155f1c003e1e5
 
 ## BLG-sessmeta-1
