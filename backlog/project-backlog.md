@@ -14,9 +14,9 @@
 - related_subjects: SUBJ-001
 - severity: medium
 - impact: bulk-окно обходит цикл одобрения и контроль аудита коммита
-- status: open
+- status: resolved
+- annotation: resolved 2026-12-21 — tooling deliverable complete: element-metadata advisory detector in .council/tools/check_all.py (commit cab5c7b, 2026-12-17); read-only status report 2026-12-21: 0 of 60 level-2 headings across the six corpus documents carry a minimal metadata block, findings stable at 60 since detector introduction (at rest, no work-down); incremental corpus completion deferred to the ordinary approval cycle — the detector remains an informational, never-gating advisory; promoted by operator 2026-12-17 (candidate O, sess-meta-principles §5)
 - justification_hash: sha256:b594722fb4742d1f2bf6a7147f8ed225aee9c9f4a8b496e809a60cdd99655c2c
-- annotation: promoted by operator 2026-12-17 (candidate O, sess-meta-principles §5)
 
 
 
