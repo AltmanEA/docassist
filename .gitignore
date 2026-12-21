@@ -15,7 +15,7 @@ venv/
 .vscode/
 .idea/
 
-# Documenter runtime state
+# Docassist runtime state
 *.db
 *.db-journal
 *.db-wal
